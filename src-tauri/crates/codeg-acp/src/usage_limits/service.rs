@@ -33,7 +33,8 @@ use super::settings;
 use super::sources::{
     self, antigravity::AntigravityLocation, claude::ClaudeLocation, codex::CodexLocation,
     cursor::CursorLocation, extensions::ExtensionAccount, gemini::GeminiLocation,
-    grok::GrokLocation, kimi::KimiLocation, opencode::OpenCodeLocation, pi::PiLocation, Attempt,
+    grok::GrokLocation, kimi::KimiLocation, muse::MuseLocation, opencode::OpenCodeLocation,
+    pi::PiLocation, Attempt,
 };
 
 pub const UPDATED_EVENT: &str = "usage-limits://updated";
@@ -57,6 +58,7 @@ enum Target {
     /// Pi's Anthropic sign-in asks Claude's endpoint, so it keeps Claude's
     /// intervals too.
     Pi(PiLocation),
+    Muse(MuseLocation),
     Provider(ProviderTarget),
     /// An extension's usage source (`sources::extensions`).
     Extension(ExtensionTarget),
@@ -282,6 +284,11 @@ async fn discover(
                 | AgentType::Gemini
                 | AgentType::OpenCode
                 | AgentType::Pi
+                | AgentType::DeepSeek
+                | AgentType::ZCode
+        ) || matches!(
+            agent,
+            AgentType::Custom(id) if id == "muse-code" || id.starts_with("muse-code-")
         ) || accepts_provider(agent)
             || is_official_claude_adapter(agent);
         let status = if relevant {
@@ -376,7 +383,10 @@ async fn discover_agent(
             .await
             .map_err(|_| NotApplicable::NoSource)?;
     let env = EffectiveEnv::new(runtime_env);
-    let binding = binding_view(db, agent, setting).await;
+    let binding = match binding_view(db, agent, setting).await {
+        Some(bound) => Some(bound),
+        None => local_credential_binding(agent, &env).await,
+    };
     let disk = disk_facts(agent, &env).await;
     // The official claude-agent-acp as a custom agent is Claude Code by
     // another name: the same login rules and location.
@@ -493,6 +503,14 @@ async fn discover_agent(
                         RefreshMode::Auto,
                     )
                 }
+                UsageSource::Muse => {
+                    let location = MuseLocation::from_env(&env).ok_or(NotApplicable::NoSource)?;
+                    (
+                        location.report_id(),
+                        Target::Muse(location),
+                        RefreshMode::Auto,
+                    )
+                }
                 _ => return Err(NotApplicable::NoSource),
             };
             Ok(Discovered {
@@ -505,6 +523,91 @@ async fn discover_agent(
             })
         }
     }
+}
+
+async fn local_credential_binding(agent: AgentType, env: &EffectiveEnv) -> Option<BindingView> {
+    #[cfg(test)]
+    {
+        let _ = (agent, env);
+        return None;
+    }
+    #[cfg(not(test))]
+    match agent {
+        AgentType::DeepSeek => {
+            let api_key = env
+                .get("DEEPSEEK_API_KEY")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| read_dsh_credential_ref(env, "DEEPSEEK_API_KEY"))?;
+            Some(BindingView {
+                provider_id: -101,
+                provider_name: "DeepSeek".to_string(),
+                base_url: "https://api.deepseek.com".to_string(),
+                api_key,
+            })
+        }
+        AgentType::ZCode => {
+            let api_key = env
+                .get("BIGMODEL_API_KEY")
+                .or_else(|| env.get("ZHIPU_API_KEY"))
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .or_else(|| read_zcode_bigmodel_key(env))
+                .or_else(|| read_dsh_credential_ref(env, "ZAI_CODING_CN_API_KEY"))?;
+            Some(BindingView {
+                provider_id: -102,
+                provider_name: "BigModel / ZCode".to_string(),
+                base_url: "https://open.bigmodel.cn".to_string(),
+                api_key,
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(not(test))]
+fn read_dsh_credential_ref(env: &EffectiveEnv, key_name: &str) -> Option<String> {
+    let dsh_home = env
+        .get("DSH_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".dsh"));
+    let raw = std::fs::read_to_string(dsh_home.join(".credentials.yaml")).ok()?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(&raw).ok()?;
+    doc.get("refs")
+        .and_then(|refs| refs.get(key_name))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(not(test))]
+fn read_zcode_bigmodel_key(env: &EffectiveEnv) -> Option<String> {
+    let zcode_home = env
+        .get("ZCODE_HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(".zcode"));
+    let raw = std::fs::read_to_string(zcode_home.join("v2").join("provider_config.json")).ok()?;
+    let doc: Value = serde_json::from_str(&raw).ok()?;
+    let rules = doc
+        .pointer("/config/providerConfigRules/providerRules")
+        .and_then(Value::as_array)?;
+    for rule in rules {
+        let provider_id = rule
+            .get("providerId")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if provider_id.contains("bigmodel") || provider_id.contains("zhipu") {
+            if let Some(key) = rule
+                .pointer("/config/access/apiKey")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                return Some(key.to_string());
+            }
+        }
+    }
+    None
 }
 
 async fn disk_facts(agent: AgentType, env: &EffectiveEnv) -> DiskFacts {
@@ -1009,6 +1112,7 @@ async fn read(target: &Target) -> ReadOutcome {
         Target::Gemini(location) => sources::gemini::fetch(location, now).await,
         Target::OpenCode(location) => sources::opencode::fetch(location, now).await,
         Target::Pi(location) => sources::pi::fetch(location, now).await,
+        Target::Muse(location) => sources::muse::fetch(location).await,
         Target::Provider(target) => sources::providers::fetch(target, now).await,
         Target::Extension(ExtensionTarget(source)) => {
             let result = sources::extensions::fetch(source).await;

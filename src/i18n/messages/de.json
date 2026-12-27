@@ -65,7 +65,8 @@
       "computer_use": "Computernutzung",
       "quick_messages": "Schnellnachrichten",
       "voice": "Spracheingabe",
-      "logs": "Laufzeitprotokolle"
+      "logs": "Laufzeitprotokolle",
+      "wallpaper": "Hintergrund-Engine"
     }
   },
   "AppearanceSettings": {

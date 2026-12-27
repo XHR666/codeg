@@ -9,11 +9,12 @@ import {
   Github,
   Globe,
   Loader2,
+  Terminal,
   Trash2,
   Gitlab,
   XCircle,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
@@ -32,11 +33,14 @@ import {
 } from "@/components/ui/alert-dialog"
 import {
   detectGit,
+  detectGhCliAccount,
   getGitSettings,
   updateGitSettings,
   testGitPath,
   getGitHubAccounts,
+  importGhCliAccount,
   updateGitHubAccounts,
+  type GhCliDetectResult,
   validateGitHubToken,
   validateGitLabToken,
   validateGiteaToken,
@@ -227,9 +231,13 @@ function AccountRow({
 
 export function VersionControlSettings() {
   const t = useTranslations("VersionControlSettings")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
 
   const [loading, setLoading] = useState(true)
   const [gitInfo, setGitInfo] = useState<GitDetectResult | null>(null)
+  const [ghCliInfo, setGhCliInfo] = useState<GhCliDetectResult | null>(null)
+  const [importingGhCli, setImportingGhCli] = useState(false)
   const [customPath, setCustomPath] = useState("")
   const [editingPath, setEditingPath] = useState(false)
   const [savingGit, setSavingGit] = useState(false)
@@ -278,14 +286,26 @@ export function VersionControlSettings() {
   const loadData = useCallback(async () => {
     setLoading(true)
     try {
-      const [git, settings, ghAccounts] = await Promise.all([
+      const safeDetectGhCli = () => {
+        try {
+          if (typeof detectGhCliAccount !== "function") {
+            return Promise.resolve(null)
+          }
+          return detectGhCliAccount().catch(() => null)
+        } catch {
+          return Promise.resolve(null)
+        }
+      }
+      const [git, settings, ghAccounts, ghCli] = await Promise.all([
         detectGit(),
         getGitSettings(),
         getGitHubAccounts(),
+        safeDetectGhCli(),
       ])
       setGitInfo(git)
       setCustomPath(settings.custom_path ?? "")
       setAccounts(ghAccounts)
+      setGhCliInfo(ghCli)
     } catch (err) {
       const message = toErrorMessage(err)
       toast.error(t("loadFailed", { message }))
@@ -335,6 +355,26 @@ export function VersionControlSettings() {
       .then((s) => setCustomPath(s.custom_path ?? ""))
       .catch(() => {})
   }, [])
+
+  const handleImportGhCli = useCallback(async () => {
+    setImportingGhCli(true)
+    try {
+      const updated = await importGhCliAccount()
+      setAccounts(updated)
+      const refreshed = await detectGhCliAccount().catch(() => null)
+      setGhCliInfo(refreshed)
+      toast.success(
+        isZh
+          ? `已从本地 gh CLI 导入账号${ghCliInfo?.username ? ` @${ghCliInfo.username}` : ""}`
+          : `Imported local gh CLI account${ghCliInfo?.username ? ` @${ghCliInfo.username}` : ""}`
+      )
+    } catch (err) {
+      const message = toErrorMessage(err)
+      toast.error(t("addFailed", { message }))
+    } finally {
+      setImportingGhCli(false)
+    }
+  }, [ghCliInfo?.username, isZh, t])
 
   // --- Shared account handlers ---
 
@@ -554,6 +594,39 @@ export function VersionControlSettings() {
           <p className="text-xs text-muted-foreground leading-5">
             {t("githubDescription")}
           </p>
+
+          {ghCliInfo?.detected && (
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Terminal className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                <span className="truncate">
+                  {ghCliInfo.alreadyConfigured
+                    ? isZh
+                      ? `已检测到本机 gh CLI 登录 (@${ghCliInfo.username}) 并自动同步`
+                      : `Detected local gh CLI login (@${ghCliInfo.username}) — synced`
+                    : isZh
+                      ? `检测到本机 gh CLI 已登录 (@${ghCliInfo.username})，无需重复登录`
+                      : `Detected local gh CLI login (@${ghCliInfo.username}) — ready to import`}
+                </span>
+              </div>
+              {!ghCliInfo.alreadyConfigured && (
+                <Button
+                  size="xs"
+                  variant="secondary"
+                  disabled={importingGhCli}
+                  onClick={() => void handleImportGhCli()}
+                >
+                  {importingGhCli ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : isZh ? (
+                    "一键导入"
+                  ) : (
+                    "Import now"
+                  )}
+                </Button>
+              )}
+            </div>
+          )}
 
           {githubAccounts.length === 0 ? (
             <div className="rounded-md border border-dashed bg-muted/10 px-4 py-6 text-center text-xs text-muted-foreground">

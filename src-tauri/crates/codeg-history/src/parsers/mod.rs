@@ -18,6 +18,7 @@ pub mod grok;
 pub mod hermes;
 pub mod kimi_code;
 pub mod kiro;
+pub mod muse;
 pub mod openclaw;
 pub mod opencode;
 mod opencode_context_window;
@@ -25,6 +26,7 @@ pub mod pi;
 pub mod qoder;
 mod summary_cache;
 mod trae_usage;
+pub mod zcode;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -486,13 +488,36 @@ pub fn build_agent_parser_with_text(
         AgentType::Qoder => Box::new(qoder::QoderParser::for_env(env)),
         AgentType::Antigravity => Box::new(antigravity::AntigravityParser::for_env(env)),
         AgentType::Kiro => Box::new(kiro::KiroParser::for_env(env)),
+        AgentType::ZCode => Box::new(zcode::ZCodeParser::for_env(env)),
+        AgentType::Custom(id) if id == "codebuddy-cn" || id.starts_with("codebuddy-cn-") => {
+            Box::new(CompositeParser {
+                primary: Box::new(codebuddy::CodeBuddyParser::for_custom_env(
+                    agent_type,
+                    env,
+                    ".codebuddy-cn",
+                )),
+                fallback: Box::new(acp_native::AcpNativeParser::for_env(agent_type, env)),
+            })
+        }
+        AgentType::Custom(id) if id == "qoder-cn" || id.starts_with("qoder-cn-") => {
+            Box::new(CompositeParser {
+                primary: Box::new(qoder::QoderParser::for_custom_env(
+                    agent_type,
+                    env,
+                    ".qoder-cn",
+                )),
+                fallback: Box::new(acp_native::AcpNativeParser::for_env(agent_type, env)),
+            })
+        }
+        AgentType::Custom(id) if id == "muse-code" || id.starts_with("muse-code-") => {
+            Box::new(muse::MuseParser::for_env(agent_type, env))
+        }
         // Custom ACP agents have no native store to reverse-engineer; their
         // history is codeg's own ACP transcript. TRAE CLI takes the same route
         // for message history, but AcpNativeParser enriches those turns from
         // the precise token_usage_record rows in TRAE's native rollouts.
         // Command Code's undocumented session tree remains ACP-only.
         AgentType::Custom(_)
-        | AgentType::ZCode
         | AgentType::Trae
         | AgentType::CommandCode
         | AgentType::MiniMaxCode => {
@@ -500,6 +525,45 @@ pub fn build_agent_parser_with_text(
         }
     };
     Box::new(RouteSanitized(inner))
+}
+
+/// Combines a native CLI session store with Codeg's own ACP transcript store
+/// so sessions started outside Codeg and sessions started inside Codeg both
+/// appear and remain resumable under one `AgentType`.
+struct CompositeParser {
+    primary: Box<dyn AgentParser>,
+    fallback: Box<dyn AgentParser>,
+}
+
+impl AgentParser for CompositeParser {
+    fn list_conversations(&self) -> Result<Vec<crate::models::ConversationSummary>, ParseError> {
+        let mut out = self.primary.list_conversations().unwrap_or_default();
+        let mut seen: HashSet<String> = out.iter().map(|c| c.id.clone()).collect();
+        if let Ok(extra) = self.fallback.list_conversations() {
+            for item in extra {
+                if seen.insert(item.id.clone()) {
+                    out.push(item);
+                }
+            }
+        }
+        out.sort_by_key(|c| std::cmp::Reverse(c.started_at));
+        Ok(out)
+    }
+
+    fn get_conversation(
+        &self,
+        conversation_id: &str,
+    ) -> Result<crate::models::ConversationDetail, ParseError> {
+        self.primary
+            .get_conversation(conversation_id)
+            .or_else(|_| self.fallback.get_conversation(conversation_id))
+    }
+
+    fn own_record_contains(&self, conversation_id: &str, needle: &str) -> Option<bool> {
+        self.primary
+            .own_record_contains(conversation_id, needle)
+            .or_else(|| self.fallback.own_record_contains(conversation_id, needle))
+    }
 }
 
 /// A parser wrapped the way [`build_agent_parser`] wraps every one, for tests

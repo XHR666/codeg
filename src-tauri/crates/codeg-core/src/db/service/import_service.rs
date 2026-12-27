@@ -72,27 +72,32 @@ pub async fn collect_local_summaries<F>(
 where
     F: FnMut(AgentType, u32, u32, u32),
 {
-    let total = ALL_PARSER_AGENTS.len() as u32;
+    let mut agents: Vec<AgentType> = ALL_PARSER_AGENTS.to_vec();
+    for custom in crate::acp::custom_registry::all() {
+        if !agents.contains(&custom) {
+            agents.push(custom);
+        }
+    }
+    let total = agents.len() as u32;
 
-    let tasks: Vec<(AgentType, tokio::task::JoinHandle<Vec<ConversationSummary>>)> =
-        ALL_PARSER_AGENTS
-            .into_iter()
-            .map(|at| {
-                let env = envs.get(at);
-                (
-                    at,
-                    tokio::task::spawn_blocking(move || {
-                        match build_parser(at, &env).list_conversations() {
-                            Ok(convs) => convs,
-                            Err(e) => {
-                                tracing::error!(target: "codeg_lib::db::service::import_service", "Error listing {} conversations: {}", at, e);
-                                Vec::new()
-                            }
+    let tasks: Vec<(AgentType, tokio::task::JoinHandle<Vec<ConversationSummary>>)> = agents
+        .into_iter()
+        .map(|at| {
+            let env = envs.get(at);
+            (
+                at,
+                tokio::task::spawn_blocking(move || {
+                    match build_parser(at, &env).list_conversations() {
+                        Ok(convs) => convs,
+                        Err(e) => {
+                            tracing::error!(target: "codeg_lib::db::service::import_service", "Error listing {} conversations: {}", at, e);
+                            Vec::new()
                         }
-                    }),
-                )
-            })
-            .collect();
+                    }
+                }),
+            )
+        })
+        .collect();
 
     let mut all: Vec<(AgentType, ConversationSummary)> = Vec::new();
     let mut seen: std::collections::HashSet<(AgentType, String)> = std::collections::HashSet::new();

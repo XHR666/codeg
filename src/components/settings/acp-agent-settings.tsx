@@ -46,6 +46,7 @@ import {
 } from "@/lib/custom-agents"
 import { AgentIcon } from "@/components/agent-icon"
 import { AddCustomAgentDialog } from "@/components/settings/add-custom-agent-dialog"
+import { AgentCliInstallerDialog } from "@/components/settings/agent-cli-installer-panel"
 import {
   AgentPanelCard,
   AgentPanelGroup,
@@ -5270,6 +5271,7 @@ export function AcpAgentSettings({
   const [agents, setAgents] = useState<AcpAgentInfo[]>([])
   const [loadingAgents, setLoadingAgents] = useState(true)
   const [addCustomOpen, setAddCustomOpen] = useState(false)
+  const [installerOpen, setInstallerOpen] = useState(false)
   // Registry id of the custom agent being edited; non-null renders the edit
   // instance of the add dialog (its own instance so the two flows never share
   // form state).
@@ -9032,6 +9034,12 @@ export function AcpAgentSettings({
         onAdded={() => void refreshAgents()}
       />
 
+      <AgentCliInstallerDialog
+        open={installerOpen}
+        onOpenChange={setInstallerOpen}
+        onAgentsChanged={() => void refreshAgents()}
+      />
+
       {/* Keyed by the id so switching agents never leaks a previous form. */}
       {editCustomAgentId !== null && (
         <AddCustomAgentDialog
@@ -9298,15 +9306,26 @@ export function AcpAgentSettings({
                 {t("description")}
               </p>
             </div>
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs shrink-0"
-              onClick={() => setAddCustomOpen(true)}
-            >
-              <Plus className="h-3.5 w-3.5 mr-1" />
-              {t("addCustomAgent")}
-            </Button>
+            <div className="flex items-center gap-2 shrink-0">
+              <Button
+                variant="secondary"
+                size="sm"
+                className="h-8 text-xs shrink-0"
+                onClick={() => setInstallerOpen(true)}
+              >
+                <Download className="h-3.5 w-3.5 mr-1" />
+                {locale.startsWith("zh") ? "CLI / ACP 一键安装" : "CLI & ACP Installer"}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-8 text-xs shrink-0"
+                onClick={() => setAddCustomOpen(true)}
+              >
+                <Plus className="h-3.5 w-3.5 mr-1" />
+                {t("addCustomAgent")}
+              </Button>
+            </div>
           </div>
         ),
         addCustomAgent: () => setAddCustomOpen(true),

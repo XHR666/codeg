@@ -267,28 +267,78 @@ const HermesMonoIcon = memo(function HermesMonoIcon({
   )
 })
 
-const CodeBuddyMonoIcon = memo(function CodeBuddyMonoIcon({
+const CodeBuddyColorIcon = memo(function CodeBuddyColorIcon({
   size = "1em",
 }: IconProps) {
+  // Official CodeBuddy brand mark from download.codebuddy.cn (purple-indigo
+  // gradient disc with mint ambient glow and white sculpted head + eyes).
+  const bgId = useId()
+  const headId = useId()
+  const clipId = useId()
   return (
     <svg
-      fill="currentColor"
+      fill="none"
       height={size}
       style={baseSvgStyle}
-      viewBox="0 0 20 20"
+      viewBox="0 0 40 40"
       width={size}
       xmlns="http://www.w3.org/2000/svg"
     >
       <title>CodeBuddy</title>
-      <path d="M12.13 1.25c.15-.14.16-.14.28-.15.18 0 .36.08.64.34.68.62 1.61 1.89 2.2 2.97l.22.42.32.16c.3.16.81.48 1.02.65.09.08.11.08.21.04.45-.18 1.09.05 1.65.6.51.49 1 1.33 1.18 2.03.03.11.06.36.07.54.04.64-.16 1.14-.55 1.37-.08.04-.08.06-.08.26.02.95-.23 1.89-.74 2.82-.58 1.04-1.6 2.11-2.98 3.12-.74.55-2.5 1.58-3.3 1.95-1.9.86-3.43 1.2-4.76 1.03-.79-.09-1.69-.41-2.22-.77-.14-.1-.16-.1-.27-.07-.57.16-1.31-.18-1.94-.88-.25-.28-.66-.98-.79-1.35-.3-.87-.25-1.65.16-2.12.11-.12.09-.33.09-.33-.04-.33-.05-.82-.04-1.14v-.3l-.43-.79c-.68-1.23-1.12-2.25-1.28-3.04-.09-.43-.09-.62.02-.77.07-.09.28-.18.54-.22.66-.12 2.09-.01 3.69.27l.16.03.36-.32c.61-.54 1.01-.84 1.75-1.31.77-.48 1.64-.89 2.62-1.2l.32-.1.17-.46c.62-1.65 1.25-2.86 1.71-3.27h0Zm-5.19 8.45c-.7.41-1.05.61-1.3.84-1.04.93-1.43 2.39-.99 3.71.11.33.31.68.71 1.39.41.71.61 1.06.83 1.32.92 1.05 2.37 1.45 3.68 1 .32-.11.68-.31 1.38-.72l4.02-2.34c.7-.41 1.05-.61 1.3-.84 1.04-.93 1.43-2.39.99-3.71-.11-.33-.31-.68-.71-1.39s-.61-1.06-.83-1.32c-.92-1.05-2.37-1.45-3.68-1-.32.11-.67.31-1.38.72l-4.02 2.34Z" />
-      <path
-        fillOpacity={0.4}
-        d="M8.02 12.13c.38-.22.87-.09 1.09.29l.86 1.5c.22.38.09.88-.29 1.09-.38.22-.86.09-1.09-.29l-.86-1.5c-.22-.38-.09-.87.29-1.09Z"
-      />
-      <path
-        fillOpacity={0.4}
-        d="M12.31 9.64c.38-.22.87-.09 1.09.29l.86 1.5c.22.38.09.87-.29 1.09s-.87.09-1.09-.29l-.86-1.5c-.22-.38-.09-.88.29-1.09Z"
-      />
+      <g clipPath={`url(#${clipId})`}>
+        <rect width="40" height="40" rx="10" fill={`url(#${bgId})`} />
+        <circle cx="12.6" cy="35" r="14" fill="#32E6B9" fillOpacity="0.32" />
+        <circle cx="33.3" cy="40" r="12.8" fill="#32E6B9" fillOpacity="0.45" />
+        <path
+          d="M27.69 3.34c.37-.33.39-.34.66-.36.44-.03.84.18 1.52.8 1.59 1.45 3.8 4.42 5.18 6.95l.53.99.75.37c.73.37 1.92 1.12 2.41 1.52.23.19.26.19.49.1 1.05-.41 2.57.13 3.9 1.41 1.2 1.15 2.35 3.11 2.79 4.75.06.26.15.83.18 1.25.1 1.48-.38 2.67-1.29 3.2-.19.11-.2.14-.2.61.04 2.22-.56 4.44-1.76 6.6-1.36 2.43-3.77 4.94-7.05 7.31-1.76 1.28-5.92 3.7-7.79 4.55-4.5 2.03-8.11 2.8-11.25 2.42-1.87-.23-3.99-.96-5.24-1.8-.33-.23-.38-.24-.63-.17-1.34.38-3.1-.41-4.59-2.06-.6-.66-1.56-2.29-1.87-3.16-.72-2.04-.58-3.87.38-4.97.25-.28.26-.29.2-.77-.09-.78-.13-1.93-.09-2.67l.03-.69-1.04-1.84c-1.61-2.87-2.64-5.28-3.03-7.12-.21-1.01-.2-1.46.06-1.79.16-.2.67-.41 1.28-.52 1.55-.27 4.94-.03 8.71.64l.39.07.86-.76c1.43-1.26 2.38-1.97 4.12-3.06 1.82-1.14 3.88-2.08 6.2-2.82l.74-.24.41-1.07c1.46-3.86 2.96-6.71 4.03-7.66Zm-12.25 19.79c-1.65.95-2.48 1.43-3.09 1.97-2.46 2.16-3.38 5.59-2.33 8.7.26.77.74 1.59 1.69 3.25.95 1.65 1.43 2.48 1.97 3.09 2.16 2.46 5.59 3.38 8.7 2.33.77-.26 1.59-.74 3.25-1.69l9.51-5.49c1.65-.95 2.48-1.43 3.09-1.97 2.46-2.16 3.38-5.59 2.33-8.7-.26-.77-.74-1.59-1.69-3.25-.95-1.65-1.43-2.48-1.97-3.09-2.16-2.46-5.59-3.38-8.7-2.33-.77.26-1.59.74-3.25 1.69l-9.51 5.49Z"
+          fill={`url(#${headId})`}
+        />
+        <rect
+          x="15.88"
+          y="30.03"
+          width="4.01"
+          height="8.33"
+          rx="2"
+          transform="rotate(-30 15.88 30.03)"
+          fill="#FFFFFF"
+        />
+        <rect
+          x="26.7"
+          y="23.78"
+          width="4.01"
+          height="8.33"
+          rx="2"
+          transform="rotate(-30 26.7 23.78)"
+          fill="#FFFFFF"
+        />
+      </g>
+      <defs>
+        <linearGradient
+          id={bgId}
+          x1="20"
+          y1="0"
+          x2="20"
+          y2="40"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#6C4DFF" />
+          <stop offset="1" stopColor="#583ED3" />
+        </linearGradient>
+        <linearGradient
+          id={headId}
+          x1="14.64"
+          y1="10.79"
+          x2="32.17"
+          y2="41.16"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#FFFFFF" stopOpacity="0.86" />
+          <stop offset="0.45" stopColor="#FFFFFF" />
+        </linearGradient>
+        <clipPath id={clipId}>
+          <rect width="40" height="40" rx="10" fill="#FFFFFF" />
+        </clipPath>
+      </defs>
     </svg>
   )
 })
@@ -395,23 +445,78 @@ const GrokMonoIcon = memo(function GrokMonoIcon({ size = "1em" }: IconProps) {
   )
 })
 
-const QoderMonoIcon = memo(function QoderMonoIcon({ size = "1em" }: IconProps) {
-  // Qoder's Q mark — the official glyph from the ACP registry
-  // (cdn.agentclientprotocol.com/registry/v1/latest/qoder.svg), already
-  // authored in currentColor so it renders frameless like the other mono
-  // marks (Cursor's icon comes from the same registry CDN).
+const QoderColorIcon = memo(function QoderColorIcon({
+  size = "1em",
+}: IconProps) {
+  // Official Qoder colored squircle mark: deep obsidian badge with emerald-cyan
+  // geometric Q emblem (matching Qoder IDE & CLI brand identity).
+  const bgId = useId()
+  const qId = useId()
   return (
     <svg
-      fill="currentColor"
+      fill="none"
       height={size}
       style={baseSvgStyle}
-      viewBox="0 0 16 16"
+      viewBox="0 0 24 24"
       width={size}
       xmlns="http://www.w3.org/2000/svg"
     >
       <title>Qoder</title>
-      <path d="M8 1C4.134 1 1 4.134 1 8s3.134 7 7 7c1.5 0 2.9-.47 4.05-1.28l1.12 1.12a.75.75 0 1 0 1.06-1.06l-1.12-1.12A6.97 6.97 0 0 0 15 8c0-3.866-3.134-7-7-7Zm0 2c2.761 0 5 2.239 5 5s-2.239 5-5 5-5-2.239-5-5 2.239-5 5-5Z" />
+      <rect width="24" height="24" rx="6" fill={`url(#${bgId})`} />
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M12 4.6c-3.98 0-7.2 3.22-7.2 7.2 0 3.98 3.22 7.2 7.2 7.2 1.48 0 2.86-.45 4-1.22l1.64 1.64a1.1 1.1 0 0 0 1.56-1.56l-1.58-1.58A7.16 7.16 0 0 0 19.2 11.8c0-3.98-3.22-7.2-7.2-7.2Zm0 2.75a4.45 4.45 0 1 1 0 8.9 4.45 4.45 0 0 1 0-8.9Z"
+        fill={`url(#${qId})`}
+      />
+      <circle cx="12" cy="11.8" r="1.65" fill="#34D399" />
+      <defs>
+        <linearGradient
+          id={bgId}
+          x1="2"
+          y1="2"
+          x2="22"
+          y2="22"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#141820" />
+          <stop offset="1" stopColor="#090C11" />
+        </linearGradient>
+        <linearGradient
+          id={qId}
+          x1="5"
+          y1="5"
+          x2="19.5"
+          y2="19.5"
+          gradientUnits="userSpaceOnUse"
+        >
+          <stop stopColor="#34D399" />
+          <stop offset="0.55" stopColor="#10B981" />
+          <stop offset="1" stopColor="#06B6D4" />
+        </linearGradient>
+      </defs>
     </svg>
+  )
+})
+
+const CnBadgeIcon = memo(function CnBadgeIcon({
+  children,
+  badgeBg = "#EF4444",
+}: {
+  children: React.ReactNode
+  badgeBg?: string
+}) {
+  return (
+    <span className="relative inline-flex size-full items-center justify-center">
+      {children}
+      <span
+        aria-hidden
+        className="pointer-events-none absolute -bottom-0.5 -right-0.5 rounded-[3px] px-[2px] text-[7px] font-bold leading-[9px] text-white shadow-xs ring-1 ring-background"
+        style={{ backgroundColor: badgeBg }}
+      >
+        CN
+      </span>
+    </span>
   )
 })
 
@@ -612,6 +717,8 @@ const COLOR_ICONS: Partial<Record<AgentType, AnyIcon>> = {
   codex: CodexColorIcon,
   gemini: GeminiCliColorIcon,
   open_claw: OpenClawColorIcon,
+  code_buddy: CodeBuddyColorIcon,
+  qoder: QoderColorIcon,
   kimi_code: KimiCodeColorIcon,
   minimax_code: MiniMaxCodeColorIcon,
   pi: PiColorIcon,
@@ -626,10 +733,8 @@ const MONO_ICONS: Partial<Record<AgentType, AnyIcon>> = {
   open_code: OpenCodeMonoIcon,
   cline: ClineMonoIcon,
   hermes: HermesMonoIcon,
-  code_buddy: CodeBuddyMonoIcon,
   grok: GrokMonoIcon,
   cursor: CursorMonoIcon,
-  qoder: QoderMonoIcon,
   antigravity: AntigravityMonoIcon,
 }
 
@@ -674,6 +779,38 @@ export function AgentIcon({ agentType, className }: AgentIconProps) {
         )}
       >
         <MonoIcon size="100%" />
+      </span>
+    )
+  }
+
+  // Brand-matched colored icons with crisp CN corner badges for Chinese
+  // regional variants registered as custom ACP agents.
+  if (agentType === "custom:codebuddy-cn") {
+    return (
+      <span
+        className={cn(
+          "inline-flex shrink-0 items-center justify-center",
+          className
+        )}
+      >
+        <CnBadgeIcon badgeBg="#6C4DFF">
+          <CodeBuddyColorIcon size="100%" />
+        </CnBadgeIcon>
+      </span>
+    )
+  }
+
+  if (agentType === "custom:qoder-cn") {
+    return (
+      <span
+        className={cn(
+          "inline-flex shrink-0 items-center justify-center",
+          className
+        )}
+      >
+        <CnBadgeIcon badgeBg="#10B981">
+          <QoderColorIcon size="100%" />
+        </CnBadgeIcon>
       </span>
     )
   }

@@ -208,7 +208,7 @@ function SidebarNavButton({
 // it from here as before.
 export { useAssistantsBadge } from "@/components/personal-agent/use-assistants-badge"
 
-export function Sidebar() {
+export function Sidebar({ keepMounted = false }: { keepMounted?: boolean } = {}) {
   const t = useTranslations("Folder.sidebar")
   const { isOpen, toggle } = useSidebarContext()
   const { activeFolder } = useActiveFolder()
@@ -397,7 +397,7 @@ export function Sidebar() {
     toggle,
   ])
 
-  if (!isOpen) return null
+  if (!isOpen && !keepMounted) return null
 
   // The view-options menu's rows, built here because every row reads or
   // writes the sidebar's own list state; `SidebarListTools` only hosts them.

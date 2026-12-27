@@ -10,11 +10,15 @@ import {
 import {
   ArrowUpCircle,
   CheckCircle2,
+  ExternalLink,
+  GitCompareArrows,
+  GitPullRequest,
   Languages,
   Loader2,
   Power,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Wifi,
 } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
@@ -149,6 +153,8 @@ export function SystemNetworkSettings() {
     hydrated: updateHydrated,
     isBusy,
     available: availableUpdate,
+    privateRepo,
+    upstream,
     currentVersion,
     checking: checkingUpdate,
     checkError,
@@ -543,7 +549,7 @@ export function SystemNetworkSettings() {
                     size="sm"
                     onClick={() =>
                       openUrl(
-                        "https://github.com/spacering-net/codeg/releases/latest"
+                        `https://github.com/${privateRepo || "spacering-net/codeg"}/releases/latest`
                       )
                     }
                   >
@@ -646,6 +652,119 @@ export function SystemNetworkSettings() {
 
             {blockerHint && (
               <p className="text-2xs leading-5 text-amber-500">{blockerHint}</p>
+            )}
+
+            {(privateRepo || upstream) && (
+              <div className="mt-3 space-y-2.5 border-t border-border/60 pt-3">
+                {privateRepo && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
+                    <div className="flex items-center gap-1.5 text-muted-foreground">
+                      <ShieldCheck className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                      <span>
+                        {locale.startsWith("zh")
+                          ? "私有定制源"
+                          : "Private channel"}
+                        ：
+                      </span>
+                      <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-foreground">
+                        {privateRepo}
+                      </code>
+                    </div>
+                    <Button
+                      size="xs"
+                      variant="ghost"
+                      className="h-6 px-2 text-2xs"
+                      onClick={() =>
+                        openUrl(`https://github.com/${privateRepo}/releases`)
+                      }
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      {locale.startsWith("zh") ? "查看私有发布" : "Private Releases"}
+                    </Button>
+                  </div>
+                )}
+
+                {upstream && (
+                  <div className="rounded-lg border border-border/60 bg-background/60 p-2.5 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-2xs font-medium">
+                        <GitCompareArrows className="h-3.5 w-3.5 text-primary shrink-0" />
+                        <span>
+                          {locale.startsWith("zh")
+                            ? `上游仓库 (${upstream.repo})`
+                            : `Upstream (${upstream.repo})`}
+                        </span>
+                        {upstream.hasUpdate ? (
+                          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                            {locale.startsWith("zh")
+                              ? `上游有新版本 v${upstream.latestVersion}`
+                              : `New upstream v${upstream.latestVersion}`}
+                          </span>
+                        ) : upstream.latestVersion ? (
+                          <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-600 dark:text-emerald-400">
+                            {locale.startsWith("zh")
+                              ? `已对齐上游 v${upstream.latestVersion}`
+                              : `Synced with v${upstream.latestVersion}`}
+                          </span>
+                        ) : null}
+                      </div>
+                      <span className="text-[11px] text-muted-foreground">
+                        {locale.startsWith("zh")
+                          ? `当前基线 v${upstream.currentBaseVersion}`
+                          : `Base v${upstream.currentBaseVersion}`}
+                      </span>
+                    </div>
+
+                    {upstream.error ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        {locale.startsWith("zh")
+                          ? `上游检查暂不可用：${upstream.error}`
+                          : `Upstream check unavailable: ${upstream.error}`}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-muted-foreground leading-relaxed">
+                        {locale.startsWith("zh")
+                          ? "上游检查仅作只读对比提示，不会自动覆盖私有定制改动；如需合并上游更新，请触发同步工作流生成 PR 审核后合入。"
+                          : "Read-only upstream check. Never auto-merges over your customizations; run the sync workflow to open a reviewable PR."}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        className="h-6 px-2 text-2xs"
+                        onClick={() => openUrl(upstream.compareUrl)}
+                      >
+                        <GitCompareArrows className="h-3 w-3" />
+                        {locale.startsWith("zh") ? "查看上游差异" : "Compare Diff"}
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        className="h-6 px-2 text-2xs"
+                        onClick={() => openUrl(upstream.syncWorkflowUrl)}
+                      >
+                        <GitPullRequest className="h-3 w-3" />
+                        {locale.startsWith("zh")
+                          ? "触发同步 PR 工作流"
+                          : "Sync Upstream PR"}
+                      </Button>
+                      {upstream.releaseUrl && (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="h-6 px-2 text-2xs"
+                          onClick={() => openUrl(upstream.releaseUrl!)}
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          {locale.startsWith("zh") ? "上游发布页" : "Release"}
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
             )}
 
             {availableUpdate &&

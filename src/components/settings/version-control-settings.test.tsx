@@ -4,10 +4,12 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/lib/api", () => ({
   detectGit: vi.fn(),
+  detectGhCliAccount: vi.fn().mockResolvedValue(null),
   getGitSettings: vi.fn(),
   updateGitSettings: vi.fn(),
   testGitPath: vi.fn(),
   getGitHubAccounts: vi.fn(),
+  importGhCliAccount: vi.fn(),
   updateGitHubAccounts: vi.fn(),
   validateGitHubToken: vi.fn(),
   validateGitLabToken: vi.fn(),

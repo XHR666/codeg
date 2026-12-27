@@ -269,6 +269,46 @@ async fn device_of(
     }
 }
 
+/// Verify a token presented on a media-streaming endpoint (`<video>`, `<img>`,
+/// `<iframe>`, `<audio>`), where browsers cannot attach an `Authorization`
+/// header and pass `?token=` instead. Accepts either `Authorization: Bearer`
+/// or `?token=` against the shared access token or any live direct device.
+pub(crate) async fn verify_stream_token(
+    state: &Arc<AppState>,
+    auth: &WebAuth,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> bool {
+    let mut candidates: Vec<String> = Vec::with_capacity(2);
+    if let Some(bearer) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+    {
+        let trimmed = bearer.trim();
+        if !trimmed.is_empty() {
+            candidates.push(trimmed.to_string());
+        }
+    }
+    if let Some(tok) = query_token.map(str::trim).filter(|t| !t.is_empty()) {
+        candidates.push(tok.to_string());
+    }
+    if !auth.token.is_empty() {
+        if candidates.iter().any(|t| token_eq(t, &auth.token)) {
+            return true;
+        }
+        if let Some(dev_tok) = candidates.iter().find(|t| is_device_token(t)) {
+            if let Ok(Some(_)) = DirectDevices::global()
+                .authenticate(&state.db.conn, dev_tok)
+                .await
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The access check of every app route and WebSocket. What admitted the
 /// request goes into its extensions as an [`AuthKind`].
 pub async fn require_auth(request: Request, next: Next, auth: WebAuth) -> Response {

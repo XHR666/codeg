@@ -27,6 +27,18 @@ export interface AppUpdateInfo {
   date?: string | null
 }
 
+export interface UpstreamUpdateInfo {
+  repo: string
+  currentBaseVersion: string
+  latestVersion: string | null
+  hasUpdate: boolean
+  releaseUrl: string | null
+  compareUrl: string
+  syncWorkflowUrl: string
+  publishedAt: string | null
+  error?: string | null
+}
+
 export interface AppUpdateCheckResult {
   currentVersion: string
   /** The newer release, or null when already up to date. */
@@ -46,6 +58,10 @@ export interface AppUpdateCheckResult {
   // (their `perform_app_update` blocks and returns the legacy shape), and falls
   // back to the "view release" affordance instead.
   liveProgress?: boolean
+  /** Private fork repo serving custom releases (e.g. XHR666/codeg). */
+  privateRepo?: string | null
+  /** Read-only upstream reference release check (spacering-net/codeg). */
+  upstream?: UpstreamUpdateInfo | null
 }
 
 // Local-only server self-update status, separate from {@link checkAppUpdate}

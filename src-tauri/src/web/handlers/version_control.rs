@@ -11,6 +11,7 @@ use crate::models::*;
 
 const GIT_SETTINGS_KEY: &str = "git_settings";
 const GITHUB_ACCOUNTS_KEY: &str = "github_accounts";
+const GH_CLI_AUTO_IMPORTED_KEY: &str = "gh_cli_auto_imported";
 
 // ---------------------------------------------------------------------------
 // Param structs
@@ -123,13 +124,151 @@ pub async fn get_github_accounts(
         .await
         .map_err(AppCommandError::from)?;
 
-    let settings = match raw {
+    let mut settings = match raw {
         Some(raw) => serde_json::from_str::<GitHubAccountsSettings>(&raw).map_err(|e| {
             AppCommandError::configuration_invalid("Failed to parse stored GitHub accounts")
                 .with_detail(e.to_string())
         })?,
         None => GitHubAccountsSettings::default(),
     };
+
+    // Seamless first-time recognition of an active local `gh` CLI login so the
+    // user doesn't have to re-authenticate manually when `gh` is already signed in.
+    let has_github = settings.accounts.iter().any(|a| {
+        crate::forge::auth::host_of_server_url(&a.server_url) == "github.com"
+            && a.provider
+                .as_deref()
+                .map(|p| p.eq_ignore_ascii_case("github"))
+                .unwrap_or(true)
+    });
+    if !has_github {
+        let already_imported = app_metadata_service::get_value(&db.conn, GH_CLI_AUTO_IMPORTED_KEY)
+            .await
+            .ok()
+            .flatten()
+            .is_some();
+        if !already_imported {
+            if let Some(gh) = crate::forge::auth::detect_gh_cli_credentials_cached().await {
+                let account = gh.to_account_record();
+                if crate::keyring_store::set_token(&account.id, &gh.token).is_ok() {
+                    settings.accounts.push(account);
+                    if let Ok(serialized) = serde_json::to_string(&settings) {
+                        let _ = app_metadata_service::upsert_value(
+                            &db.conn,
+                            GITHUB_ACCOUNTS_KEY,
+                            &serialized,
+                        )
+                        .await;
+                        let _ = app_metadata_service::upsert_value(
+                            &db.conn,
+                            GH_CLI_AUTO_IMPORTED_KEY,
+                            "1",
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Json(settings))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GhCliDetectResult {
+    pub detected: bool,
+    pub username: Option<String>,
+    pub avatar_url: Option<String>,
+    pub scopes: Vec<String>,
+    pub already_configured: bool,
+}
+
+pub async fn detect_gh_cli_account(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<GhCliDetectResult>, AppCommandError> {
+    let detected = crate::forge::auth::detect_gh_cli_credentials().await;
+    let raw = app_metadata_service::get_value(&state.db.conn, GITHUB_ACCOUNTS_KEY)
+        .await
+        .ok()
+        .flatten();
+    let stored: GitHubAccountsSettings = raw
+        .and_then(|r| serde_json::from_str(&r).ok())
+        .unwrap_or_default();
+
+    let Some(gh) = detected else {
+        return Ok(Json(GhCliDetectResult {
+            detected: false,
+            username: None,
+            avatar_url: None,
+            scopes: Vec::new(),
+            already_configured: false,
+        }));
+    };
+
+    let already_configured = stored.accounts.iter().any(|a| {
+        crate::forge::auth::host_of_server_url(&a.server_url) == "github.com"
+            && a.username.eq_ignore_ascii_case(&gh.username)
+    });
+
+    Ok(Json(GhCliDetectResult {
+        detected: true,
+        username: Some(gh.username),
+        avatar_url: gh.avatar_url,
+        scopes: gh.scopes,
+        already_configured,
+    }))
+}
+
+pub async fn import_gh_cli_account(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<GitHubAccountsSettings>, AppCommandError> {
+    let Some(gh) = crate::forge::auth::detect_gh_cli_credentials().await else {
+        return Err(AppCommandError::not_found(
+            "No authenticated local gh CLI account found for github.com",
+        ));
+    };
+
+    let db = &state.db;
+    let raw = app_metadata_service::get_value(&db.conn, GITHUB_ACCOUNTS_KEY)
+        .await
+        .map_err(AppCommandError::from)?;
+    let mut settings = match raw {
+        Some(raw) => serde_json::from_str::<GitHubAccountsSettings>(&raw).unwrap_or_default(),
+        None => GitHubAccountsSettings::default(),
+    };
+
+    let mut account = gh.to_account_record();
+    let existing_idx = settings.accounts.iter().position(|a| {
+        crate::forge::auth::host_of_server_url(&a.server_url) == "github.com"
+            && a.username.eq_ignore_ascii_case(&gh.username)
+    });
+
+    if let Some(idx) = existing_idx {
+        account.id = settings.accounts[idx].id.clone();
+        account.is_default = settings.accounts[idx].is_default;
+        account.created_at = settings.accounts[idx].created_at.clone();
+        settings.accounts[idx] = account.clone();
+    } else {
+        let has_default_github = settings.accounts.iter().any(|a| {
+            crate::forge::auth::host_of_server_url(&a.server_url) == "github.com" && a.is_default
+        });
+        account.is_default = !has_default_github;
+        settings.accounts.push(account.clone());
+    }
+
+    crate::keyring_store::set_token(&account.id, &gh.token)
+        .map_err(|e| AppCommandError::io_error("Failed to save gh CLI token").with_detail(e))?;
+
+    let serialized = serde_json::to_string(&settings).map_err(|e| {
+        AppCommandError::invalid_input("Failed to serialize GitHub accounts")
+            .with_detail(e.to_string())
+    })?;
+    app_metadata_service::upsert_value(&db.conn, GITHUB_ACCOUNTS_KEY, &serialized)
+        .await
+        .map_err(AppCommandError::from)?;
+    let _ = app_metadata_service::upsert_value(&db.conn, GH_CLI_AUTO_IMPORTED_KEY, "1").await;
+
     Ok(Json(settings))
 }
 

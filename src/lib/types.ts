@@ -5774,6 +5774,7 @@ export type UsageSource =
   | "gemini"
   | "opencode"
   | "pi"
+  | "muse"
   /** An extension's usage source; `UsageReport.extension` says which. */
   | "extension"
 

@@ -2305,6 +2305,232 @@ export async function getGitHubAccounts(): Promise<GitHubAccountsSettings> {
   return getTransport().call("get_github_accounts")
 }
 
+export interface GhCliDetectResult {
+  detected: boolean
+  username: string | null
+  avatarUrl: string | null
+  scopes: string[]
+  alreadyConfigured: boolean
+}
+
+export async function detectGhCliAccount(): Promise<GhCliDetectResult> {
+  return getTransport().call("detect_gh_cli_account")
+}
+
+export async function importGhCliAccount(): Promise<GitHubAccountsSettings> {
+  return getTransport().call("import_gh_cli_account")
+}
+
+// ─── Wallpaper Engine ───────────────────────────────────────────────────────
+
+export interface WallpaperPreset {
+  id: string
+  name: string
+  selectedId: string | null
+  selectedPath: string | null
+  selectedKind: "video" | "image" | "scene" | "web" | null
+  selectedEntry: string | null
+  selectedPreviewEntry: string | null
+  selectedWebUrl: string | null
+  selectedTitle: string | null
+  blurGlobal: number
+  blurSidebar: number
+  blurHeader: number
+  blurChatCard: number
+  blurModal: number
+  blurUnified: boolean
+  fogEnabled: boolean
+  fogColor: string
+  fogOpacity: number
+  showSidebarWp: boolean
+  showHeaderWp: boolean
+  showChatWp: boolean
+  surfaceOpacity: number
+  dimOpacity: number
+  floatingCards: boolean
+  brightness: number
+  saturation: number
+  zoom: number
+  panX: number
+  panY: number
+  flipX: boolean
+  flipY: boolean
+  fitMode: "cover" | "contain" | "fill"
+  mouseGlow: boolean
+}
+
+export interface WallpaperSettings {
+  enabled: boolean
+  engineMode: "native" | "external"
+  directories: string[]
+  selectedId: string | null
+  selectedPath: string | null
+  selectedKind: "video" | "image" | "scene" | "web" | null
+  selectedEntry: string | null
+  selectedPreviewEntry: string | null
+  selectedWebUrl: string | null
+  selectedTitle: string | null
+  blurGlobal: number
+  blurSidebar: number
+  blurHeader: number
+  blurChatCard: number
+  blurModal: number
+  blurUnified: boolean
+  fogEnabled: boolean
+  fogColor: string
+  fogOpacity: number
+  showSidebarWp: boolean
+  showHeaderWp: boolean
+  showChatWp: boolean
+  surfaceOpacity: number
+  dimOpacity: number
+  floatingCards: boolean
+  brightness: number
+  saturation: number
+  zoom: number
+  panX: number
+  panY: number
+  flipX: boolean
+  flipY: boolean
+  fitMode: "cover" | "contain" | "fill"
+  mouseGlow: boolean
+  muted: boolean
+  volume: number
+  playbackRate: number
+  pauseWhenHidden: boolean
+  autoDownscale4k: boolean
+  resMax: number
+  fpsCap: number
+  rotationEnabled: boolean
+  rotationMinutes: number
+  sceneFpsCap: number
+  activeAudioEntry: string | null
+  playlist: string[]
+  presets: WallpaperPreset[]
+}
+
+export interface WallpaperItem {
+  id: string
+  title: string
+  category: string
+  kind: "video" | "image" | "scene" | "web"
+  container: string
+  path: string
+  fileSize: number
+  managed: boolean
+  needsTranscode: boolean
+  mediaEntry?: string | null
+  previewEntry?: string | null
+  sceneEntry?: string | null
+  audioEntries?: string[]
+  webEntry?: string | null
+  webUrl?: string | null
+  modifiedMs?: number | null
+}
+
+export interface WallpaperScanResult {
+  directories: string[]
+  defaultUploadDir: string
+  ffmpegAvailable: boolean
+  ffprobeAvailable?: boolean
+  categories: string[]
+  items: WallpaperItem[]
+}
+
+export interface WallpaperUploadResult {
+  path: string
+  fileName: string
+  bytes: number
+}
+
+export interface WallpaperTranscodeJob {
+  key: string
+  status: "running" | "ready" | "failed" | "unknown"
+  progress: number
+  path: string | null
+  fileName: string | null
+  bytes: number
+  cached: boolean
+  error: string | null
+  elapsedMs: number
+}
+
+export interface WallpaperProbeResult {
+  ffprobeAvailable: boolean
+  ffmpegAvailable: boolean
+  width: number
+  height: number
+  fps: number
+  durationSec: number
+  videoCodec: string
+  videoProfile: string
+  audioCodec: string
+  container: string
+  browserPlayable: boolean
+  needsTranscode: boolean
+  reason: string
+  recommendedMaxWidth: number
+  recommendedFpsCap: number
+  cacheKey: string
+  cachedReady: boolean
+  cachedPath: string | null
+  activeJob: WallpaperTranscodeJob | null
+}
+
+export interface WallpaperCacheStats {
+  transcodeFiles: number
+  transcodeBytes: number
+  sceneCacheFiles: number
+  sceneCacheBytes: number
+  thumbFiles: number
+  thumbBytes: number
+  activeJobs: number
+}
+
+export interface WallpaperDeleteResult {
+  deleted: boolean
+  path: string
+}
+
+export async function getWallpaperSettings(): Promise<WallpaperSettings> {
+  return getTransport().call("wallpaper_get_settings")
+}
+
+export async function saveWallpaperSettings(
+  settings: WallpaperSettings
+): Promise<WallpaperSettings> {
+  return getTransport().call("wallpaper_save_settings", { settings })
+}
+
+export async function scanWallpapers(
+  directories?: string[]
+): Promise<WallpaperScanResult> {
+  return getTransport().call("wallpaper_scan", directories ? { directories } : {})
+}
+
+export async function transcodeWallpaper(params: {
+  path: string
+  entry?: string | null
+  maxWidth?: number
+  fpsCap?: number
+}): Promise<WallpaperTranscodeJob> {
+  return getTransport().call("wallpaper_transcode", params)
+}
+
+export async function getWallpaperCacheStats(): Promise<WallpaperCacheStats> {
+  return getTransport().call("wallpaper_cache_stats", {})
+}
+
+export async function clearWallpaperCache(): Promise<WallpaperCacheStats> {
+  return getTransport().call("wallpaper_cache_clear", {})
+}
+
+export async function deleteWallpaperFile(
+  path: string
+): Promise<WallpaperDeleteResult> {
+  return getTransport().call("wallpaper_delete", { path })
+}
+
 export async function validateGitHubToken(
   serverUrl: string,
   token: string

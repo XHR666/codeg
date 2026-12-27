@@ -65,7 +65,8 @@
       "computer_use": "컴퓨터 사용",
       "quick_messages": "빠른 메시지",
       "voice": "음성 입력",
-      "logs": "실행 로그"
+      "logs": "실행 로그",
+      "wallpaper": "배경화면 엔진"
     }
   },
   "AppearanceSettings": {

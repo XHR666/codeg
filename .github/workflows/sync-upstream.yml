@@ -1,0 +1,75 @@
+name: Sync Upstream (Manual PR)
+
+# Read-only check + reviewable Pull Request workflow against spacering-net/codeg.
+# Never force-pushes or auto-merges into main so your custom edits are always protected.
+on:
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: "Upstream branch or tag to sync from (default: main)"
+        required: false
+        default: "main"
+
+jobs:
+  sync-upstream-pr:
+    name: Create Upstream Sync PR
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN }}
+
+      - name: Fetch upstream and prepare sync branch
+        id: sync
+        env:
+          UPSTREAM_REF: ${{ inputs.upstream_ref || 'main' }}
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN }}
+        run: |
+          set -euo pipefail
+          git config user.name "XHR666"
+          git config user.email "XHR666@users.noreply.github.com"
+
+          git remote add upstream https://github.com/spacering-net/codeg.git
+          git fetch upstream --tags
+
+          UPSTREAM_SHA=$(git rev-parse "upstream/${UPSTREAM_REF}" 2>/dev/null || git rev-parse "refs/tags/${UPSTREAM_REF}")
+          SHORT_SHA="${UPSTREAM_SHA:0:8}"
+          LATEST_TAG=$(git tag --list 'v*' --sort=-v:refname | head -n 1 || echo "unknown")
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" HEAD; then
+            echo "Already up to date with upstream ${UPSTREAM_REF} (${SHORT_SHA})."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          BRANCH="sync/upstream-${UPSTREAM_REF//\//-}-${SHORT_SHA}"
+          git checkout -b "$BRANCH"
+
+          HAS_CONFLICTS="false"
+          if ! git merge --no-edit "$UPSTREAM_SHA"; then
+            HAS_CONFLICTS="true"
+            echo "Merge conflicts detected — committing conflict markers on draft PR branch for manual review."
+            git status --short
+            git add -A
+            git commit -m "chore: sync upstream ${UPSTREAM_REF} (${SHORT_SHA}) [needs conflict resolution]" || true
+          fi
+
+          git push -u origin "$BRANCH" --force-with-lease
+
+          TITLE="Sync upstream spacering-net/codeg (${UPSTREAM_REF} @ ${SHORT_SHA})"
+          BODY="Automated upstream sync PR from \`spacering-net/codeg\` (\`${UPSTREAM_REF}\`, latest tag \`${LATEST_TAG}\`, commit \`${SHORT_SHA}\`).
+          - Never auto-merges into \`main\`.
+          - Conflicts detected: **${HAS_CONFLICTS}**
+          - Review diffs carefully to keep your custom edition features intact before merging."
+
+          if [ "$HAS_CONFLICTS" = "true" ]; then
+            gh pr create --base main --head "$BRANCH" --title "[Conflicts] $TITLE" --body "$BODY" --draft || true
+          else
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" --body "$BODY" || true
+          fi
+          echo "created=true" >> "$GITHUB_OUTPUT"

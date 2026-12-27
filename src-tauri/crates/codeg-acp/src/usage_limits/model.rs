@@ -101,6 +101,7 @@ pub enum UsageSource {
     #[serde(rename = "opencode")]
     OpenCode,
     Pi,
+    Muse,
     /// An extension's usage source (`UsageReport::extension` says which).
     Extension,
 }
@@ -121,6 +122,7 @@ impl UsageSource {
             Self::Gemini => "gemini",
             Self::OpenCode => "opencode",
             Self::Pi => "pi",
+            Self::Muse => "muse",
             Self::Extension => "extension",
         }
     }

@@ -1,0 +1,96 @@
+name: Build Web Frontend Only (Fast ~2m)
+
+on:
+  push:
+    tags:
+      - "web-v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional release tag (e.g. web-v0.60.1-custom.2) to publish codeg-web-static.tar.gz"
+        required: false
+        default: ""
+
+env:
+  HUSKY: 0
+
+concurrency:
+  group: build-web-only-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-web:
+    name: Typecheck, Build & Package Next.js Static Web Bundle
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies & build Next.js static export (includes TS check)
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Package codeg-web-static.tar.gz + SHA256
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION=$(node -e 'console.log(require("./package.json").version)')
+          TAG="${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+          mkdir -p dist/web
+          cp -r out/. dist/web/
+          (
+            cd dist
+            tar czf codeg-web-static.tar.gz web
+            sha256sum codeg-web-static.tar.gz > codeg-web-static.tar.gz.sha256
+            ls -lh codeg-web-static.tar.gz codeg-web-static.tar.gz.sha256
+            cat codeg-web-static.tar.gz.sha256
+          )
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeg-web-static-${{ steps.pkg.outputs.version }}
+          path: |
+            dist/codeg-web-static.tar.gz
+            dist/codeg-web-static.tar.gz.sha256
+
+      - name: Publish Web-Only Release
+        if: steps.pkg.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.pkg.outputs.tag }}"
+          VERSION="${{ steps.pkg.outputs.version }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              dist/codeg-web-static.tar.gz \
+              dist/codeg-web-static.tar.gz.sha256 \
+              --clobber
+          else
+            gh release create "$TAG" \
+              dist/codeg-web-static.tar.gz \
+              dist/codeg-web-static.tar.gz.sha256 \
+              --title "Codeg Web UI ${TAG}" \
+              --notes "Fast Web-only static bundle (${TAG}, version ${VERSION}). Deploy via codeg-update-web ${TAG}." \
+              --prerelease
+          fi

@@ -1,0 +1,374 @@
+/* ============================================================================
+   Codeg Plugins Hot-Reload Overlay CSS
+   Edited locally -> 0-second reload on browser refresh (NO Rust / Next build!)
+   ============================================================================ */
+
+/* 1. Toast Stacking Restore + Close Button Inside-Right + Bottom Progress Bar
+      CRITICAL: NEVER override Sonner's native `position: absolute` on
+      [data-sonner-toast] (doing so broke stacked collapse & hover-to-expand!).
+      We explicitly restore `position: absolute` here so even cached builds
+      immediately regain stacked collapse + hover-to-expand! */
+[data-sonner-toaster] [data-sonner-toast].codeg-progress-toast {
+  position: absolute !important;
+  overflow: hidden !important;
+  padding-right: 36px !important;
+}
+
+[data-sonner-toast].codeg-progress-toast [data-close-button] {
+  position: absolute !important;
+  left: auto !important;
+  right: 8px !important;
+  top: 50% !important;
+  transform: translateY(-50%) !important;
+  width: 22px !important;
+  height: 22px !important;
+  border-radius: 9999px !important;
+  border: none !important;
+  background: transparent !important;
+  color: currentColor !important;
+  opacity: 0.55 !important;
+  box-shadow: none !important;
+  transition: opacity 150ms ease, background-color 150ms ease !important;
+}
+
+[data-sonner-toast].codeg-progress-toast [data-close-button]:hover {
+  opacity: 1 !important;
+  background: color-mix(in oklab, currentColor 10%, transparent) !important;
+}
+
+/* 2. Token Palette Bridge for Optional External Wallpaper Plugin Host */
+:root {
+  /* Static neutral bluish palette */
+  --dsw-static-neutral-bluish-00: #ffffff;
+  --dsw-static-neutral-bluish-50: #f8fafc;
+  --dsw-static-neutral-bluish-100: #f1f5f9;
+  --dsw-static-neutral-bluish-150: #e2e8f0;
+  --dsw-static-neutral-bluish-700: #334155;
+  --dsw-static-neutral-bluish-800: #1e293b;
+  --dsw-static-neutral-bluish-850: #151b26;
+  --dsw-static-neutral-bluish-875: #121722;
+  --dsw-static-neutral-bluish-900: #0f172a;
+  --dsw-static-neutral-bluish-950: #090d16;
+  --dsw-static-deepseek-200: #bfdbfe;
+  --dsw-static-deepseek-500: #3964fe;
+
+  /* Surface layers (Light mode explicit sRGB hex so color-mix(in srgb, ...) always resolves!) */
+  --dsw-alias-bg-base: #ffffff;
+  --dsw-alias-bg-layer-1: #ffffff;
+  --dsw-alias-bg-layer-2: #f4f5f7;
+  --dsw-alias-bg-layer-3: #e8ebf0;
+  --dsw-alias-bg-module-platform: #ffffff;
+  --dsw-alias-bg-multi-select: rgba(57, 100, 254, 0.12);
+  --dsw-alias-bg-overlay: rgba(255, 255, 255, 0.96);
+
+  /* Borders & separators (visible crisp borders in Light mode) */
+  --dsw-alias-border-subtle: #e2e8f0;
+  --dsw-alias-border-default: #cbd5e1;
+  --dsw-alias-border-secondary: #cbd5e1;
+  --dsw-alias-border-l2: #cbd5e1;
+  --dsw-alias-border-l3: #d8dee9;
+  --dsw-alias-border-l4: #e2e8f0;
+  --dsw-alias-line-secondary: #e2e8f0;
+  --dsw-alias-separator-primary: #e2e8f0;
+
+  /* Labels & Text */
+  --dsw-alias-text-primary: #0f172a;
+  --dsw-alias-text-secondary: #475569;
+  --dsw-alias-text-tertiary: #64748b;
+  --dsw-alias-label-primary: #0f172a;
+  --dsw-alias-label-primary-bluish: #1e293b;
+  --dsw-alias-label-primary-dimmed: #334155;
+  --dsw-alias-label-primary-foreground: #ffffff;
+  --dsw-alias-label-primary-inverted: #ffffff;
+  --dsw-alias-label-inverse: #ffffff;
+  --dsw-alias-label-secondary: #475569;
+  --dsw-alias-label-tertiary: #64748b;
+  --dsw-alias-label-quaternary: #94a3b8;
+  --dsw-alias-label-caption: #64748b;
+  --dsw-alias-label-dimmed: #64748b;
+  --dsw-alias-label-error: #dc2626;
+
+  /* Brand & interactive states */
+  --dsw-alias-brand-primary: #3964fe;
+  --dsw-alias-brand-600: #2550e6;
+  --dsw-alias-brand-text: #2550e6;
+  --dsw-alias-state-business-primary: #3964fe;
+  --dsw-alias-state-warn-label: #d97706;
+  --dsw-alias-interactive-active: #3964fe;
+  --dsw-alias-interactive-bg-hover: rgba(15, 23, 42, 0.06);
+  --dsw-alias-interactive-bg-hover-solid: #eef2f6;
+  --dsw-alias-interactive-bg-active: rgba(15, 23, 42, 0.11);
+  --dsw-alias-interactive-bg-selected: rgba(57, 100, 254, 0.12);
+
+  /* Buttons, code, tooltips, radius, shadow, fonts */
+  --dsw-alias-button-contrast-fill: #0f172a;
+  --dsw-alias-button-elevated-fill: #ffffff;
+  --dsw-alias-button-floating-fill: #ffffff;
+  --dsw-alias-button-ghost-active-border: #cbd5e1;
+  --dsw-alias-button-ghost-active-fill: rgba(15, 23, 42, 0.06);
+  --dsw-alias-button-info-fill: #3964fe;
+  --dsw-alias-button-info-hover: #2550e6;
+  --dsw-alias-markdown-code-block: #f1f5f9;
+  --dsw-alias-markdown-inline-code: #e2e8f0;
+  --dsw-alias-toast-bg: #0f172a;
+  --dsw-alias-tooltip-bg: #0f172a;
+  --dsw-alias-radius-l2: 10px;
+  --dsw-radius-panel: 12px;
+  --dsw-radius-xl: 16px;
+  --dsw-corner-shape: round;
+  --dsw-shadow-lv3: 0 12px 36px rgba(15, 23, 42, 0.14), 0 2px 8px rgba(15, 23, 42, 0.08);
+  --dsw-font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  --dsw-font-mono: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+  --dsw-menu-backdrop-filter: blur(16px) saturate(1.2);
+  --dsw-menu-surface-fill: rgba(255, 255, 255, 0.94);
+
+  /* Specific surfaces */
+  --dsw-specific-sidebar-fill: #f8fafc;
+  --dsw-specific-sidebar-nav-item-active: rgba(57, 100, 254, 0.1);
+  --dsw-specific-sidebar-nav-item-active-accent: #3964fe;
+  --dsw-specific-sidebar-nav-item-hover: rgba(15, 23, 42, 0.05);
+  --dsw-specific-selector: #f1f5f9;
+  --dsw-specific-input-major: #ffffff;
+  --dsw-specific-menu: #ffffff;
+  --dsw-specific-tip: #f1f5f9;
+  --dsw-specific-bubble: #f1f5f9;
+  --dsw-specific-bubble-highlight: rgba(57, 100, 254, 0.12);
+
+  /* MPW glass host fallbacks */
+  --mpw-surface-glass: rgba(255, 255, 255, 0.88);
+  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-transition-duration-slow: 240ms;
+}
+
+.dark {
+  --dsw-alias-bg-base: #0d1017;
+  --dsw-alias-bg-layer-1: #141923;
+  --dsw-alias-bg-layer-2: #1b2230;
+  --dsw-alias-bg-layer-3: #242d3e;
+  --dsw-alias-bg-module-platform: #161c28;
+  --dsw-alias-bg-multi-select: rgba(79, 140, 255, 0.18);
+  --dsw-alias-bg-overlay: rgba(20, 25, 35, 0.96);
+
+  --dsw-alias-border-subtle: rgba(255, 255, 255, 0.1);
+  --dsw-alias-border-default: rgba(255, 255, 255, 0.16);
+  --dsw-alias-border-secondary: rgba(255, 255, 255, 0.14);
+  --dsw-alias-border-l2: #334155;
+  --dsw-alias-border-l3: #2a3446;
+  --dsw-alias-border-l4: #222b3a;
+  --dsw-alias-line-secondary: rgba(255, 255, 255, 0.1);
+  --dsw-alias-separator-primary: rgba(255, 255, 255, 0.12);
+
+  --dsw-alias-text-primary: #f1f5f9;
+  --dsw-alias-text-secondary: #cbd5e1;
+  --dsw-alias-text-tertiary: #94a3b8;
+  --dsw-alias-label-primary: #f1f5f9;
+  --dsw-alias-label-primary-bluish: #e2e8f0;
+  --dsw-alias-label-primary-dimmed: #cbd5e1;
+  --dsw-alias-label-primary-foreground: #0f172a;
+  --dsw-alias-label-primary-inverted: #0f172a;
+  --dsw-alias-label-inverse: #0f172a;
+  --dsw-alias-label-secondary: #cbd5e1;
+  --dsw-alias-label-tertiary: #94a3b8;
+  --dsw-alias-label-quaternary: #64748b;
+  --dsw-alias-label-caption: #94a3b8;
+  --dsw-alias-label-dimmed: #94a3b8;
+  --dsw-alias-label-error: #f87171;
+
+  --dsw-alias-brand-primary: #4f8cff;
+  --dsw-alias-brand-600: #3b7bff;
+  --dsw-alias-brand-text: #7aa2ff;
+  --dsw-alias-state-business-primary: #4f8cff;
+  --dsw-alias-state-warn-label: #fbbf24;
+  --dsw-alias-interactive-active: #4f8cff;
+  --dsw-alias-interactive-bg-hover: rgba(255, 255, 255, 0.08);
+  --dsw-alias-interactive-bg-hover-solid: #232c3d;
+  --dsw-alias-interactive-bg-active: rgba(255, 255, 255, 0.14);
+  --dsw-alias-interactive-bg-selected: rgba(79, 140, 255, 0.22);
+
+  --dsw-alias-button-contrast-fill: #f1f5f9;
+  --dsw-alias-button-elevated-fill: #1e2636;
+  --dsw-alias-button-floating-fill: #1e2636;
+  --dsw-alias-button-ghost-active-border: #3b475e;
+  --dsw-alias-button-ghost-active-fill: rgba(255, 255, 255, 0.08);
+  --dsw-alias-button-info-fill: #4f8cff;
+  --dsw-alias-button-info-hover: #3b7bff;
+  --dsw-alias-markdown-code-block: #161c28;
+  --dsw-alias-markdown-inline-code: #242d3e;
+  --dsw-alias-toast-bg: #1e2636;
+  --dsw-alias-tooltip-bg: #1e2636;
+  --dsw-shadow-lv3: 0 12px 40px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(0, 0, 0, 0.28);
+  --dsw-menu-surface-fill: rgba(22, 28, 40, 0.94);
+
+  --dsw-specific-sidebar-fill: #121722;
+  --dsw-specific-sidebar-nav-item-active: rgba(79, 140, 255, 0.16);
+  --dsw-specific-sidebar-nav-item-active-accent: #4f8cff;
+  --dsw-specific-sidebar-nav-item-hover: rgba(255, 255, 255, 0.06);
+  --dsw-specific-selector: #1b2230;
+  --dsw-specific-input-major: #161c28;
+  --dsw-specific-menu: #1b2230;
+  --dsw-specific-tip: #1b2230;
+  --dsw-specific-bubble: #1b2230;
+  --dsw-specific-bubble-highlight: rgba(79, 140, 255, 0.18);
+
+  --mpw-surface-glass: rgba(20, 25, 35, 0.84);
+}
+
+/* 3. Optional External Wallpaper Plugin Backdrop Layering on Codeg
+      CRITICAL: #mpw-layers MUST stay position:absolute; z-index:auto with 0x0
+      footprint so #mpw-bgWrap (position:fixed; z-index:-1) paints strictly
+      BEHIND the app UI and never traps a stacking context above Codeg! */
+#mpw-layers {
+  position: absolute !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 0 !important;
+  height: 0 !important;
+  z-index: auto !important;
+  transform: none !important;
+  filter: none !important;
+  backdrop-filter: none !important;
+  contain: none !important;
+  will-change: auto !important;
+  pointer-events: none !important;
+}
+
+#mpw-bg,
+#mpw-bgWrap {
+  position: fixed !important;
+  inset: 0 !important;
+  z-index: -1 !important;
+  pointer-events: none !important;
+}
+
+html[data-mpw-active="1"],
+body:not([data-mpw-no-wallpaper="1"])[data-mpw-active="1"] {
+  background: transparent !important;
+}
+
+html[data-mpw-active="1"] .bg-background {
+  background-color: var(--codeg-mpw-bg-base, color-mix(in oklab, var(--background) 80%, transparent)) !important;
+}
+
+html[data-mpw-active="1"] .bg-card,
+html[data-mpw-active="1"] .sidebar-island {
+  background-color: var(--codeg-mpw-bg-card, color-mix(in oklab, var(--card) 78%, transparent)) !important;
+}
+
+html[data-mpw-active="1"] [data-slot="dialog-content"],
+html[data-mpw-active="1"] [data-slot="popover-content"],
+html[data-mpw-active="1"] [data-slot="sheet-content"],
+html[data-mpw-active="1"] [data-slot="dropdown-menu-content"] {
+  background-color: var(--codeg-mpw-bg-overlay, color-mix(in oklab, var(--popover) 88%, transparent)) !important;
+  backdrop-filter: blur(var(--codeg-mpw-dialog-blur, 18px)) saturate(1.18) !important;
+  -webkit-backdrop-filter: blur(var(--codeg-mpw-dialog-blur, 18px)) saturate(1.18) !important;
+}
+
+html[data-mpw-active="1"][data-mpw-float="1"] .sidebar-island {
+  margin: 8px !important;
+  border-radius: 16px !important;
+  border: 1px solid color-mix(in oklab, var(--border) 70%, transparent) !important;
+  box-shadow:
+    0 12px 32px -8px rgb(0 0 0 / 0.24),
+    0 2px 8px -2px rgb(0 0 0 / 0.12) !important;
+}
+
+/* 4. Host container & Tailwind v4 Preflight border/switch/control protection
+      Inside .codeg-mpw-host, restore crisp borders & OFF-state switch visibility! */
+.codeg-mpw-host {
+  width: 100%;
+  min-height: 100%;
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-x: hidden;
+}
+
+.codeg-mpw-host button,
+.codeg-mpw-host input,
+.codeg-mpw-host select {
+  font-family: inherit;
+}
+
+/* Crisp OFF-state switches */
+.codeg-mpw-host .mpw_switch:not(.mpw_new) {
+  border: 1px solid var(--dsw-alias-border-l2) !important;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 14%, var(--dsw-alias-bg-layer-2)) !important;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+
+.codeg-mpw-host .mpw_switch:not(.mpw_new)::after {
+  background: var(--dsw-alias-label-primary) !important;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+.codeg-mpw-host .mpw_switch:not(.mpw_new).mpw_on {
+  background: var(--dsw-alias-brand-primary) !important;
+  border-color: var(--dsw-alias-brand-primary) !important;
+}
+
+.codeg-mpw-host .mpw_switch:not(.mpw_new).mpw_on::after {
+  background: #ffffff !important;
+}
+
+/* Crisp borders on tabs, inputs, buttons, cards, scan boxes, and sections */
+.codeg-mpw-host .mpw_glassHost {
+  border: 1px solid var(--dsw-alias-border-l3) !important;
+  background: var(--dsw-alias-bg-layer-1) !important;
+  border-radius: 14px !important;
+  padding: 12px 14px !important;
+}
+
+.codeg-mpw-host .mpw_tabBar {
+  border: 1px solid var(--dsw-alias-border-l2) !important;
+  background: var(--dsw-alias-bg-layer-2) !important;
+}
+
+.codeg-mpw-host .mpw_input,
+.codeg-mpw-host .mpw_numInput,
+.codeg-mpw-host .mpw_propInput,
+.codeg-mpw-host .mpw_fileBtn,
+.codeg-mpw-host .mpw_reset,
+.codeg-mpw-host .mpw_miniBtn,
+.codeg-mpw-host .mpw_presetBtn,
+.codeg-mpw-host .mpw_scanSel,
+.codeg-mpw-host .mpw_selectBtn,
+.codeg-mpw-host .mpw_errBlock {
+  border: 1px solid var(--dsw-alias-border-l2) !important;
+}
+
+.codeg-mpw-host .mpw_field {
+  border-top: 1px solid var(--dsw-alias-border-l4) !important;
+}
+
+.codeg-mpw-host .mpw_props {
+  border: 1px solid var(--dsw-alias-border-l3) !important;
+}
+
+.codeg-mpw-host .mpw_section {
+  border: 1px solid var(--dsw-alias-border-l4);
+  background: var(--dsw-alias-bg-layer-2) !important;
+  color: var(--dsw-alias-label-primary) !important;
+}
+
+.codeg-mpw-host .mpw_selectMenu,
+.mpw_selectMenu {
+  border: 1px solid var(--dsw-alias-border-l2) !important;
+  background: var(--dsw-alias-bg-module-platform) !important;
+  color: var(--dsw-alias-label-primary) !important;
+  z-index: 80 !important;
+}
+
+/* Fix range slider styling inside Tailwind preflight */
+.codeg-mpw-host input[type="range"].mpw_slider {
+  accent-color: var(--dsw-alias-brand-primary);
+  cursor: pointer;
+}
+
+/* Now Playing compact dock slot */
+.codeg-mpw-now-playing-dock {
+  position: fixed;
+  right: 16px;
+  bottom: 44px;
+  z-index: 40;
+  max-width: 300px;
+}

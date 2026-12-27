@@ -2,8 +2,10 @@
 
 import {
   Fragment,
+  useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
@@ -695,7 +697,11 @@ function SettingsChip({
                       {setting.kind === "switch" ? (
                         <SwitchSetting setting={setting} onChange={onChange} />
                       ) : setting.isModel ? (
-                        <ModelSetting setting={setting} onChange={onChange} />
+                        <ModelSetting
+                          agentType={agentType}
+                          setting={setting}
+                          onChange={onChange}
+                        />
                       ) : (
                         <ChoiceSetting
                           setting={setting}
@@ -962,28 +968,155 @@ function SettingHeader({
   )
 }
 
+interface CursorPlanSnapshot {
+  ok: boolean
+  planName: string | null
+  autoBucketModels: string[]
+}
+
+let cachedCursorPlan: { fetchedAt: number; data: CursorPlanSnapshot } | null = null
+
+function useCursorPlanInfo(enabled: boolean): CursorPlanSnapshot | null {
+  const [plan, setPlan] = useState<CursorPlanSnapshot | null>(() =>
+    cachedCursorPlan && Date.now() - cachedCursorPlan.fetchedAt < 180_000
+      ? cachedCursorPlan.data
+      : null
+  )
+  useEffect(() => {
+    if (!enabled) return
+    if (cachedCursorPlan && Date.now() - cachedCursorPlan.fetchedAt < 180_000) {
+      setPlan(cachedCursorPlan.data)
+      return
+    }
+    let cancelled = false
+    if (typeof fetch !== "function") return
+    fetch("/api/custom/cursor-plan", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !data.ok) return
+        const snap: CursorPlanSnapshot = {
+          ok: true,
+          planName: typeof data.planName === "string" ? data.planName : null,
+          autoBucketModels: Array.isArray(data.autoBucketModels)
+            ? data.autoBucketModels
+            : [],
+        }
+        cachedCursorPlan = { fetchedAt: Date.now(), data: snap }
+        setPlan(snap)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [enabled])
+  return enabled ? plan : null
+}
+
+function isModelInCursorPlan(
+  value: string,
+  allowedSet: ReadonlySet<string>
+): boolean {
+  const norm = value.toLowerCase().trim()
+  if (norm === "auto" || norm === "default" || allowedSet.has(norm)) return true
+  for (const entry of allowedSet) {
+    if (norm === entry || norm.endsWith(`/${entry}`) || norm.startsWith(`${entry}-`)) {
+      return true
+    }
+  }
+  return false
+}
+
 /** The model picker: its list always open under its title, searchable past a
  *  threshold — the one setting changed most, a click away. */
 function ModelSetting({
+  agentType,
   setting,
   onChange,
 }: {
+  agentType: AgentType | null
   setting: SessionChoiceSetting
   onChange: OnChange
 }) {
   const headerId = useId()
+  const isCursor = agentType === "cursor"
+  const cursorPlan = useCursorPlanInfo(isCursor)
+  const [showAllCursorModels, setShowAllCursorModels] = useState(false)
+
+  const { effectiveSetting, hiddenCount } = useMemo(() => {
+    if (
+      !isCursor ||
+      !cursorPlan?.ok ||
+      cursorPlan.autoBucketModels.length === 0
+    ) {
+      return { effectiveSetting: setting, hiddenCount: 0 }
+    }
+    const allowedSet = new Set(
+      cursorPlan.autoBucketModels.map((m) => m.toLowerCase().trim())
+    )
+    let total = 0
+    let kept = 0
+    const filteredGroups = setting.groups
+      .map((g) => {
+        const opts = g.options.filter((opt) => {
+          total += 1
+          const ok =
+            opt.value === setting.currentValue ||
+            isModelInCursorPlan(opt.value, allowedSet)
+          if (ok) kept += 1
+          return ok
+        })
+        return { ...g, options: opts }
+      })
+      .filter((g) => g.options.length > 0)
+
+    const hidden = Math.max(0, total - kept)
+    if (showAllCursorModels || hidden === 0 || kept === 0) {
+      return { effectiveSetting: setting, hiddenCount: hidden }
+    }
+    return {
+      effectiveSetting: {
+        ...setting,
+        groups: filteredGroups,
+      },
+      hiddenCount: hidden,
+    }
+  }, [cursorPlan, isCursor, setting, showAllCursorModels])
+
   const commit = (value: string) => {
     if (value !== setting.currentValue) onChange(setting.target, value)
   }
   return (
     <div className="flex min-h-0 shrink-0 flex-col">
-      <SettingHeader
-        id={headerId}
-        title={setting.title}
-        description={setting.description}
-      />
+      <div className="flex items-center justify-between gap-1.5 pr-1">
+        <SettingHeader
+          id={headerId}
+          title={setting.title}
+          description={setting.description}
+        />
+        {isCursor && cursorPlan?.planName ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <Badge
+              variant="secondary"
+              className="h-4.5 px-1.5 text-[10px] font-medium text-primary bg-primary/10"
+            >
+              {cursorPlan.planName}
+            </Badge>
+            {hiddenCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowAllCursorModels((v) => !v)}
+                className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                {showAllCursorModels
+                  ? "仅显示可用"
+                  : `展开全部 (+${hiddenCount})`}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
       <ChoiceOptions
-        setting={setting}
+        setting={effectiveSetting}
         labelId={headerId}
         focusOnMount={false}
         focusSearch={false}

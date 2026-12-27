@@ -49,7 +49,7 @@
     "preferences": "Preferences",
     "nav": {
       "general": "General",
-      "appearance": "Appearance",
+      "appearance": "Appearance & Wallpaper",
       "agents": "Agents",
       "shortcuts": "Shortcuts",
       "version_control": "Version Control",
@@ -65,7 +65,8 @@
       "computer_use": "Computer Use",
       "quick_messages": "Quick Messages",
       "voice": "Voice Input",
-      "logs": "Runtime Logs"
+      "logs": "Runtime Logs",
+      "wallpaper": "Wallpaper Engine"
     }
   },
   "AppearanceSettings": {

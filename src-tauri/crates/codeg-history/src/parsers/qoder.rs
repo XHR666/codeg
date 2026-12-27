@@ -167,6 +167,7 @@ pub fn qoder_project_skills_rel_dir() -> &'static str {
 /// de-duplication all behave identically for both agents.
 pub struct QoderParser {
     base_dir: PathBuf,
+    agent_type: AgentType,
 }
 
 impl QoderParser {
@@ -178,6 +179,26 @@ impl QoderParser {
     pub fn for_env(env: &AgentEnv) -> Self {
         Self {
             base_dir: resolve_qoder_config_dir_for_env(env).join("projects"),
+            agent_type: AgentType::Qoder,
+        }
+    }
+
+    /// Construct a parser for a custom Qoder distribution (such as
+    /// `custom:qoder-cn` rooted at `~/.qoder-cn`).
+    pub fn for_custom_env(agent_type: AgentType, env: &AgentEnv, default_dir_name: &str) -> Self {
+        let config_dir = resolve_qoder_config_dir_from(
+            env.var_os("QODERCN_CONFIG_DIR")
+                .or_else(|| env.var_os("QODER_CONFIG_DIR")),
+            env.var_os("QODERCN_CLI_HOME")
+                .or_else(|| env.var_os("QODER_CLI_HOME")),
+            env.var_os("QODERCN_CONFIG_DIR_NAME")
+                .or_else(|| env.var_os("QODER_CONFIG_DIR_NAME"))
+                .or_else(|| Some(OsString::from(default_dir_name))),
+            dirs::home_dir(),
+        );
+        Self {
+            base_dir: config_dir.join("projects"),
+            agent_type,
         }
     }
 
@@ -185,7 +206,10 @@ impl QoderParser {
     /// fixtures).
     #[cfg(any(test, feature = "test-utils"))]
     pub fn with_base_dir(base_dir: PathBuf) -> Self {
-        Self { base_dir }
+        Self {
+            base_dir,
+            agent_type: AgentType::Qoder,
+        }
     }
 
     /// Locate a session's transcript file by id: `<base>/<encoded-cwd>/<id>.jsonl`.
@@ -1329,9 +1353,10 @@ impl AgentParser for QoderParser {
             {
                 continue;
             }
+            let agent_type = self.agent_type;
             if let Ok(Some(summary)) =
-                super::summary_cache::get_or_parse(AgentType::Qoder, path, || {
-                    Ok(parse_summary(path))
+                super::summary_cache::get_or_parse(agent_type, path, || {
+                    Ok(parse_summary_as(path, agent_type))
                 })
             {
                 conversations.push(summary);
@@ -1346,11 +1371,16 @@ impl AgentParser for QoderParser {
         let path = self
             .transcript_path_for(conversation_id)
             .ok_or_else(|| ParseError::ConversationNotFound(conversation_id.to_string()))?;
-        parse_detail(&path, conversation_id)
+        parse_detail(&path, conversation_id, self.agent_type)
     }
 }
 
+#[cfg(test)]
 fn parse_summary(path: &Path) -> Option<ConversationSummary> {
+    parse_summary_as(path, AgentType::Qoder)
+}
+
+fn parse_summary_as(path: &Path, agent_type: AgentType) -> Option<ConversationSummary> {
     let bytes = fs::read(path).ok()?;
     let transcript = parse_transcript(&bytes);
     let started_at = transcript.first_ts?;
@@ -1368,7 +1398,7 @@ fn parse_summary(path: &Path) -> Option<ConversationSummary> {
 
     Some(ConversationSummary {
         id,
-        agent_type: AgentType::Qoder,
+        agent_type,
         folder_name: transcript.folder_name(),
         folder_path: transcript.cwd.clone(),
         title: transcript.title.clone(),
@@ -1383,7 +1413,11 @@ fn parse_summary(path: &Path) -> Option<ConversationSummary> {
     })
 }
 
-fn parse_detail(path: &Path, conversation_id: &str) -> Result<ConversationDetail, ParseError> {
+fn parse_detail(
+    path: &Path,
+    conversation_id: &str,
+    agent_type: AgentType,
+) -> Result<ConversationDetail, ParseError> {
     // Read the file fully up front so `transcript_watermark` is EXACTLY the
     // byte length this parse consumed — see the same contract in
     // `parsers::claude`. An over-claiming watermark (e.g. from a stat around the
@@ -1437,7 +1471,7 @@ fn parse_detail(path: &Path, conversation_id: &str) -> Result<ConversationDetail
     Ok(ConversationDetail {
         summary: ConversationSummary {
             id: conversation_id.to_string(),
-            agent_type: AgentType::Qoder,
+            agent_type,
             folder_name,
             folder_path: transcript.cwd,
             title: transcript.title,

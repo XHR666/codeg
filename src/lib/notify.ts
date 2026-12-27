@@ -78,6 +78,8 @@ export function notify(input: NotifyInput): void {
     // an omitted button or line would survive from the previous message.
     show(input.title, {
       id: input.key,
+      duration:
+        input.level === "error" || actions.length > 0 ? 8000 : 5000,
       description,
       classNames: description ? { description: DESCRIPTION_CLASS } : undefined,
       action: primary

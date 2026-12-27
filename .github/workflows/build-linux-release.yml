@@ -1,0 +1,337 @@
+name: Build Linux Release (arm64 / x64 Fast)
+
+on:
+  push:
+    tags:
+      - "release-v*"
+      - "custom-v*"
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target Linux architecture(s) to build"
+        type: choice
+        default: "arm64"
+        options:
+          - arm64
+          - x64
+          - both
+      tag:
+        description: "Optional GitHub Release tag (e.g. release-v0.60.1-linux.1). Leave empty to only upload workflow artifacts."
+        required: false
+        default: ""
+
+env:
+  RUST_BACKTRACE: short
+  HUSKY: 0
+  # Release speed optimizations: disable costly LTO, parallelize codegen, strip symbols
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_STRIP: "symbols"
+  CARGO_PROFILE_RELEASE_DEBUG: "0"
+
+concurrency:
+  group: build-linux-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 1. Build static Next.js frontend ONCE (~2m) and emit target matrix JSON
+  # ---------------------------------------------------------------------------
+  build-web:
+    name: Build Static Web Frontend
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.pkg.outputs.version }}
+      tag: ${{ steps.pkg.outputs.tag }}
+      matrix: ${{ steps.pkg.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: "pnpm"
+
+      - name: Install dependencies & build Next.js static export (includes TS check)
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Package codeg-web-static.tar.gz + SHA256 & compute arch matrix
+        id: pkg
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_ARCH: ${{ inputs.arch || 'arm64' }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag || '' }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -e 'console.log(require("./package.json").version)')"
+          if [ "$REF_TYPE" = "tag" ]; then
+            TAG="$REF_NAME"
+          else
+            TAG="$INPUT_TAG"
+          fi
+          ARCH_CHOICE="arm64"
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_ARCH" ]; then
+            ARCH_CHOICE="$INPUT_ARCH"
+          fi
+          case "$ARCH_CHOICE" in
+            arm64)
+              MATRIX='[{"arch":"arm64","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64"}]'
+              ;;
+            x64)
+              MATRIX='[{"arch":"x64","rust_target":"x86_64-unknown-linux-gnu","goarch":"amd64"}]'
+              ;;
+            both)
+              MATRIX='[{"arch":"arm64","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64"},{"arch":"x64","rust_target":"x86_64-unknown-linux-gnu","goarch":"amd64"}]'
+              ;;
+            *)
+              MATRIX='[{"arch":"arm64","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64"}]'
+              ;;
+          esac
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+
+          mkdir -p dist/web
+          cp -r out/. dist/web/
+          (
+            cd dist
+            tar czf codeg-web-static.tar.gz web
+            sha256sum codeg-web-static.tar.gz > codeg-web-static.tar.gz.sha256
+            ls -lh codeg-web-static.tar.gz codeg-web-static.tar.gz.sha256
+          )
+
+      - name: Upload web bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeg-web-static
+          path: |
+            dist/codeg-web-static.tar.gz
+            dist/codeg-web-static.tar.gz.sha256
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # 2. Fast Linux Binary Build (NO QEMU, mold linker, rust-cache, Go 1.24)
+  #    Uses ubuntu-22.04 x86_64 native cross-compilation for glibc >= 2.35
+  #    compatibility and $0 runner cost on both Private and Public repos.
+  #    Once Public, arm64 can optionally use `runs-on: ubuntu-24.04-arm`.
+  # ---------------------------------------------------------------------------
+  build-linux:
+    name: Build Linux ${{ matrix.arch }}
+    needs: build-web
+    runs-on: ubuntu-22.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJson(needs.build-web.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download prebuilt static web bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: codeg-web-static
+          path: dist-web
+
+      - name: Free disk space & enlarge swap for parallel Rust linking
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile /swapfile
+          sudo fallocate -l 12G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile
+          sudo swapon /swapfile
+          df -h /
+
+      - name: Install Rust stable + ${{ matrix.rust_target }}
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Restore Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          workspaces: "./src-tauri -> target"
+          shared-key: linux-${{ matrix.arch }}-fast-v1
+          cache-on-failure: "true"
+
+      - name: Setup Go 1.24 (for codeg-gateway)
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Install mold fast linker & target toolchain (${{ matrix.arch }})
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 \
+            https://github.com/rui314/mold/releases/download/v2.34.1/mold-2.34.1-x86_64-linux.tar.gz \
+            -o /tmp/mold.tar.gz
+          sudo mkdir -p /opt/mold /opt/mold-ld
+          sudo tar xzf /tmp/mold.tar.gz -C /opt/mold --strip-components=1
+          sudo ln -sf /opt/mold/bin/mold /usr/local/bin/mold
+          sudo ln -sf /opt/mold/bin/mold /usr/local/bin/ld.mold
+          sudo ln -sf /opt/mold/bin/mold /opt/mold-ld/ld
+          sudo ln -sf /opt/mold/bin/mold /opt/mold-ld/aarch64-linux-gnu-ld
+          sudo ln -sf /opt/mold/bin/mold /opt/mold-ld/x86_64-linux-gnu-ld
+          rm -f /tmp/mold.tar.gz
+          mold --version
+
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            printf '%s\n' \
+              'deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy main restricted universe multiverse' \
+              'deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy-updates main restricted universe multiverse' \
+              'deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy-backports main restricted universe multiverse' \
+              'deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main restricted universe multiverse' \
+              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main restricted universe multiverse' \
+              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main restricted universe multiverse' \
+              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-backports main restricted universe multiverse' \
+              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main restricted universe multiverse' \
+              > /tmp/sources.list
+            sudo mv /etc/apt/sources.list /etc/apt/sources.list.default
+            sudo mv /tmp/sources.list /etc/apt/sources.list
+            sudo dpkg --add-architecture arm64
+            sudo apt-get update
+            sudo apt-get install -y --only-upgrade libssl3
+            sudo apt-get install -y \
+              gcc-aarch64-linux-gnu \
+              g++-aarch64-linux-gnu \
+              libssl-dev:arm64 \
+              pkg-config
+
+            if echo 'int main(){return 0;}' | aarch64-linux-gnu-gcc -x c - -B/opt/mold-ld -o /tmp/smoke-arm64 && file /tmp/smoke-arm64 | grep -qi aarch64; then
+              echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-B/opt/mold-ld" >> "$GITHUB_ENV"
+              echo "Enabled mold linker for aarch64-unknown-linux-gnu"
+            else
+              echo "WARN: mold smoke test failed for arm64; falling back to GNU ld"
+            fi
+            rm -f /tmp/smoke-arm64
+          else
+            sudo apt-get update
+            sudo apt-get install -y libssl-dev pkg-config
+            if echo 'int main(){return 0;}' | gcc -x c - -B/opt/mold-ld -o /tmp/smoke-x64 && file /tmp/smoke-x64 | grep -qi x86-64; then
+              echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-B/opt/mold-ld" >> "$GITHUB_ENV"
+              echo "Enabled mold linker for x86_64-unknown-linux-gnu"
+            fi
+            rm -f /tmp/smoke-x64
+          fi
+
+      - name: Compile Rust binaries (codeg-server, codeg-mcp, codeg-cli)
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.arch }}" = "arm64" ]; then
+            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
+            export PKG_CONFIG_ALLOW_CROSS=1
+            export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+            export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
+            export PKG_CONFIG_SYSROOT_DIR=/usr/aarch64-linux-gnu
+            export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
+            export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
+            export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc-ar
+          fi
+          cargo build --release --target "${{ matrix.rust_target }}" --no-default-features --features server-bin --bin codeg-server
+          cargo build --release --target "${{ matrix.rust_target }}" -p codeg-mcp -p codeg-cli
+
+      - name: Compile Go Edge Security Gateway (codeg-gateway)
+        working-directory: gateway
+        env:
+          CGO_ENABLED: "0"
+          GOOS: linux
+          GOARCH: ${{ matrix.goarch }}
+        run: |
+          mkdir -p ../dist-gateway
+          go build -trimpath -ldflags="-s -w" -o ../dist-gateway/codeg-gateway .
+          file ../dist-gateway/codeg-gateway
+
+      - name: Package all-in-one codeg-linux-${{ matrix.arch }}.tar.gz + SHA256
+        shell: bash
+        run: |
+          set -euo pipefail
+          PKG_DIR="dist/codeg-linux-${{ matrix.arch }}"
+          mkdir -p "${PKG_DIR}/bin" "${PKG_DIR}/share/sidecar"
+
+          cp "src-tauri/target/${{ matrix.rust_target }}/release/codeg-server" "${PKG_DIR}/bin/"
+          cp "src-tauri/target/${{ matrix.rust_target }}/release/codeg-mcp" "${PKG_DIR}/bin/"
+          cp "src-tauri/target/${{ matrix.rust_target }}/release/codeg-cli" "${PKG_DIR}/bin/"
+          cp "dist-gateway/codeg-gateway" "${PKG_DIR}/bin/"
+          cp "sidecar/codeg-web.sh" "${PKG_DIR}/bin/codeg-web"
+          cp "sidecar/codeg-update-web.sh" "${PKG_DIR}/bin/codeg-update-web"
+          chmod +x "${PKG_DIR}/bin/"*
+
+          tar xzf dist-web/codeg-web-static.tar.gz -C "${PKG_DIR}/share"
+          cp sidecar/server.mjs sidecar/installer.mjs sidecar/cloudflare.mjs sidecar/overlay.css "${PKG_DIR}/share/sidecar/"
+
+          file "${PKG_DIR}/bin/codeg-server" "${PKG_DIR}/bin/codeg-gateway"
+
+          (
+            cd dist
+            tar czf "codeg-linux-${{ matrix.arch }}.tar.gz" "codeg-linux-${{ matrix.arch }}"
+            sha256sum "codeg-linux-${{ matrix.arch }}.tar.gz" > "codeg-linux-${{ matrix.arch }}.tar.gz.sha256"
+            ls -lh "codeg-linux-${{ matrix.arch }}.tar.gz"
+            cat "codeg-linux-${{ matrix.arch }}.tar.gz.sha256"
+          )
+
+      - name: Upload Linux ${{ matrix.arch }} artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: codeg-linux-${{ matrix.arch }}
+          path: |
+            dist/codeg-linux-${{ matrix.arch }}.tar.gz
+            dist/codeg-linux-${{ matrix.arch }}.tar.gz.sha256
+          retention-days: 7
+
+  # ---------------------------------------------------------------------------
+  # 3. Publish GitHub Release (all built architectures + web bundle + latest.json)
+  # ---------------------------------------------------------------------------
+  publish-release:
+    name: Publish GitHub Release
+    needs: [build-web, build-linux]
+    if: needs.build-web.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate latest.json & publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.build-web.outputs.tag }}
+          VERSION: ${{ needs.build-web.outputs.version }}
+        run: |
+          set -euo pipefail
+          PUB_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
+          printf '{\n  "version": "%s",\n  "tag": "%s",\n  "notes": "Codeg Linux Self-Hosted Edition (%s, base v%s): Native Rust Wallpaper Engine, Go Edge LAN Gateway (default port 3088), Detached Background Official CLI & ACP Installer, Default Presets (CodeBuddy Global/CN, Qoder Global/CN, Muse Code), and Multi-Agent Group Chat.",\n  "pub_date": "%s"\n}\n' \
+            "$VERSION" "$TAG" "$TAG" "$VERSION" "$PUB_DATE" > release-assets/latest.json
+
+          ls -lh release-assets/
+
+          if gh release view "$TAG" -R "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" -R "${{ github.repository }}" release-assets/* --clobber
+          else
+            gh release create "$TAG" -R "${{ github.repository }}" release-assets/* \
+              --title "Codeg Linux Edition ${TAG}" \
+              --notes "Self-hosted Linux (arm64 / x64 / Termux proot) edition based on upstream spacering-net/codeg v${VERSION}. Install with \`curl -fsSL https://raw.githubusercontent.com/XHR666/codeg/main/install.sh | bash\`." \
+              --latest
+          fi

@@ -10,6 +10,7 @@ pub mod extensions;
 pub mod gemini;
 pub mod grok;
 pub mod kimi;
+pub mod muse;
 pub mod opencode;
 pub mod pi;
 pub mod providers;
