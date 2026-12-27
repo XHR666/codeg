@@ -163,6 +163,9 @@ pub fn decide(
             UsageSource::OpenCode,
         ),
         AgentType::Pi => unless(sources::pi::not_subscription(env), UsageSource::Pi),
+        AgentType::Custom(id) if id == "muse-code" || id.starts_with("muse-code-") => {
+            Ownership::Subscription(UsageSource::Muse)
+        }
         _ => Ownership::NotApplicable(NotApplicable::NoSource),
     }
 }

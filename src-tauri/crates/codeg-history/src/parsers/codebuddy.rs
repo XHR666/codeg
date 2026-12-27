@@ -54,6 +54,7 @@ fn resolve_codebuddy_config_dir_from(
 /// directly rather than reusing the Claude parser.
 pub struct CodeBuddyParser {
     base_dir: PathBuf,
+    agent_type: AgentType,
 }
 
 impl CodeBuddyParser {
@@ -65,6 +66,21 @@ impl CodeBuddyParser {
     pub fn for_env(env: &AgentEnv) -> Self {
         Self {
             base_dir: resolve_codebuddy_config_dir_for_env(env).join("projects"),
+            agent_type: AgentType::CodeBuddy,
+        }
+    }
+
+    /// Construct a parser for a custom CodeBuddy distribution (such as
+    /// `custom:codebuddy-cn` rooted at `~/.codebuddy-cn`).
+    pub fn for_custom_env(agent_type: AgentType, env: &AgentEnv, default_dir_name: &str) -> Self {
+        let config_dir = env
+            .var_os("CODEBUDDY_CONFIG_DIR")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join(default_dir_name));
+        Self {
+            base_dir: config_dir.join("projects"),
+            agent_type,
         }
     }
 
@@ -72,7 +88,10 @@ impl CodeBuddyParser {
     /// fixtures).
     #[cfg(any(test, feature = "test-utils"))]
     pub fn with_base_dir(base_dir: PathBuf) -> Self {
-        Self { base_dir }
+        Self {
+            base_dir,
+            agent_type: AgentType::CodeBuddy,
+        }
     }
 
     /// The images a prompt record carried, read from the blob store beside the
@@ -169,7 +188,7 @@ impl CodeBuddyParser {
 
         Some(ConversationSummary {
             id,
-            agent_type: AgentType::CodeBuddy,
+            agent_type: self.agent_type,
             folder_path: cwd,
             folder_name,
             title: titles.resolve(first_user_text),
@@ -426,7 +445,7 @@ impl CodeBuddyParser {
         let folder_name = cwd.as_deref().map(folder_name_from_path);
         let summary = ConversationSummary {
             id: conversation_id.to_string(),
-            agent_type: AgentType::CodeBuddy,
+            agent_type: self.agent_type,
             folder_path: cwd,
             folder_name,
             // Same precedence as `parse_summary` — the two paths MUST agree, or
@@ -509,7 +528,7 @@ impl AgentParser for CodeBuddyParser {
                 continue;
             }
             if let Ok(Some(summary)) = super::summary_cache::get_or_parse(
-                AgentType::CodeBuddy,
+                self.agent_type,
                 path,
                 || Ok(self.parse_summary(path)),
             ) {

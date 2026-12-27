@@ -196,6 +196,13 @@ pub struct AppUpdateCheckResult {
     /// unsupported rather than driving the new flow against the old blocking
     /// `perform_app_update`.
     pub live_progress: bool,
+    /// Private fork repository backing self-updates (e.g. `XHR666/codeg`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub private_repo: Option<String>,
+    /// Read-only upstream release check (`spacering-net/codeg`) so the user can
+    /// review upstream changes and trigger a manual sync PR without auto-merging.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<crate::update::version::UpstreamUpdateInfo>,
 }
 
 #[cfg(feature = "tauri-runtime")]
@@ -244,16 +251,33 @@ pub async fn check_app_update() -> Result<Json<AppUpdateCheckResult>, AppCommand
     use crate::update::{runtime, version};
 
     let current_version = env!("CARGO_PKG_VERSION").to_string();
-    let manifest = version::fetch_latest_manifest().await?;
+    let (private_res, upstream_info) = tokio::join!(
+        version::fetch_latest_manifest_for_channel(),
+        version::check_upstream_update(&current_version),
+    );
 
-    let update = if version::is_newer(&manifest.version, &current_version) {
-        Some(AppUpdateInfo {
-            version: version::trim_v_prefix(&manifest.version).to_string(),
-            body: manifest.notes.unwrap_or_default(),
-            date: manifest.pub_date,
-        })
-    } else {
-        None
+    let update = match private_res {
+        Ok((manifest, _, _)) => {
+            if version::is_newer(&manifest.version, &current_version) {
+                Some(AppUpdateInfo {
+                    version: version::trim_v_prefix(&manifest.version).to_string(),
+                    body: manifest.notes.unwrap_or_default(),
+                    date: manifest.pub_date,
+                })
+            } else {
+                None
+            }
+        }
+        // If private repo has no published release yet (HTTP 404) but upstream
+        // succeeded, return the dual-channel payload gracefully instead of
+        // hiding upstream awareness.
+        Err(err) => {
+            if err.message.contains("404") && upstream_info.error.is_none() {
+                None
+            } else {
+                return Err(err);
+            }
+        }
     };
 
     Ok(Json(AppUpdateCheckResult {
@@ -265,6 +289,8 @@ pub async fn check_app_update() -> Result<Json<AppUpdateCheckResult>, AppCommand
         restart_delay_ms: runtime::restart_delay_ms(),
         rollback_available: server_rollback_available(),
         live_progress: true,
+        private_repo: Some(version::private_repo()),
+        upstream: Some(upstream_info),
     }))
 }
 

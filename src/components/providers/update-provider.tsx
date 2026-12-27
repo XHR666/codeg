@@ -14,6 +14,7 @@ import { toast } from "sonner"
 import {
   type AppUpdateInfo,
   type AppUpdateState,
+  type UpstreamUpdateInfo,
   beginOwnServerRestart,
   checkAppUpdateInfo,
   confirmRollbackVersion,
@@ -113,6 +114,10 @@ export interface UpdateContextValue {
 
   /** The newer release, or null when up to date / not yet checked. */
   available: AppUpdateInfo | null
+  /** Private fork repository backing self-updates (e.g. XHR666/codeg). */
+  privateRepo: string | null
+  /** Read-only upstream reference check (spacering-net/codeg). */
+  upstream: UpstreamUpdateInfo | null
   /** The running version, from the last check (or "" before the first one). */
   currentVersion: string
   /** A check is in flight. */
@@ -209,6 +214,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
 
   // ─── Availability ───────────────────────────────────────────────────────
   const [available, setAvailable] = useState<AppUpdateInfo | null>(null)
+  const [privateRepo, setPrivateRepo] = useState<string | null>(null)
+  const [upstream, setUpstream] = useState<UpstreamUpdateInfo | null>(null)
   const [currentVersion, setCurrentVersion] = useState("")
   const [checking, setChecking] = useState(false)
   const [checkError, setCheckError] = useState<string | null>(null)
@@ -456,6 +463,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
         if (!mountedRef.current) return
         setCurrentVersion(result.currentVersion)
         setAvailable(result.update)
+        setPrivateRepo(result.privateRepo ?? null)
+        setUpstream(result.upstream ?? null)
         setSelfUpdateSupported(result.selfUpdateSupported ?? false)
         setLiveProgress(result.liveProgress ?? false)
         setRuntime(result.runtime)
@@ -982,6 +991,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       hydrated,
       isBusy,
       available,
+      privateRepo,
+      upstream,
       currentVersion,
       checking,
       checkError,
@@ -1010,6 +1021,8 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       hydrated,
       isBusy,
       available,
+      privateRepo,
+      upstream,
       currentVersion,
       checking,
       checkError,

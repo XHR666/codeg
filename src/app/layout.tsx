@@ -27,6 +27,7 @@ import { WebVersionNotice } from "@/components/connection/web-version-notice"
 import { WindowResizeGrips } from "@/components/layout/window-resize-grips"
 import { CloseRequestDialog } from "@/components/workspace/close-request-dialog"
 import { RemoteAccessApprovalHost } from "@/components/remote-access/approval-host"
+import { WallpaperBackdrop } from "@/components/wallpaper/wallpaper-backdrop"
 
 export const viewport: Viewport = {
   width: "device-width",
@@ -116,6 +117,7 @@ export default async function RootLayout({
             scriptProps={{ type: "application/json" }}
           >
             <AppearanceProvider>
+              <WallpaperBackdrop />
               <OverlayScrollbarsInit />
               <ClipboardFallbackInit />
               <SecureInputGuardInit />

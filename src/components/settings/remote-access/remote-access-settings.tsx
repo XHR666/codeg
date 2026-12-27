@@ -16,8 +16,8 @@
 //   access shown would not be this computer's.
 
 import { useEffect, useState, useSyncExternalStore } from "react"
-import { Laptop } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { ChevronDown, ChevronRight, Laptop } from "lucide-react"
+import { useLocale, useTranslations } from "next-intl"
 
 import { ConnectDeviceDialog } from "@/components/remote-access/connect-device-dialog"
 import { useChooseSrnRegionRequests } from "@/components/remote-access/helpers"
@@ -34,6 +34,7 @@ import { isDesktop } from "@/lib/transport"
 
 import { DevicesSection } from "./devices-section"
 import { DirectAccessRow, useDirectToggle } from "./direct-access-card"
+import { LanGatewaySection } from "./lan-gateway-card"
 import { StatusCard } from "./overview-card"
 import { ConfirmDialog, Section } from "./parts"
 import {
@@ -95,6 +96,8 @@ function ManageOnComputer({ mode }: { mode: "embedded" | "elsewhere" }) {
 
 function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const t = useTranslations("RemoteAccessSettings")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   const direct = useDirectAccess(mode)
   const directToggle = useDirectToggle(direct)
   const { status: relayStatus, refresh: refreshRelay } = useRelayStatus()
@@ -110,6 +113,8 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
   const [connectOpen, setConnectOpen] = useState(false)
   const [rotateOpen, setRotateOpen] = useState(false)
   const [srnOpen, setSrnOpen] = useState(false)
+  const [gatewayActive, setGatewayActive] = useState(false)
+  const [showAdvancedRelay, setShowAdvancedRelay] = useState(false)
 
   const served = mode === "served"
   // Served, the page itself came in through direct access: it is on even
@@ -141,8 +146,8 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
     else void direct.regenerateToken()
   }
 
-  return (
-    <>
+  const upstreamRelaySection = (
+    <div className="space-y-4">
       {known ? (
         <StatusCard
           directOn={directOn}
@@ -195,6 +200,40 @@ function RemoteAccessContent({ mode }: { mode: DirectAccessMode }) {
       />
 
       {relayStatus?.hostId ? <IdentitySection refresh={refreshRelay} /> : null}
+    </div>
+  )
+
+  return (
+    <>
+      <LanGatewaySection onGatewayAvailabilityChange={setGatewayActive} />
+
+      {served && gatewayActive ? (
+        <div className="rounded-xl border border-border/70 bg-card/50">
+          <button
+            type="button"
+            onClick={() => setShowAdvancedRelay((v) => !v)}
+            className="flex w-full items-center justify-between gap-2 px-4 py-3 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+          >
+            <span>
+              {isZh
+                ? "高级选项：公网中继（SpaceRing / 自建中继）与原生直连设备"
+                : "Advanced: Public Relays (SpaceRing / Self-Hosted) & Native Direct Devices"}
+            </span>
+            {showAdvancedRelay ? (
+              <ChevronDown className="size-4 shrink-0" />
+            ) : (
+              <ChevronRight className="size-4 shrink-0" />
+            )}
+          </button>
+          {showAdvancedRelay ? (
+            <div className="border-t border-border/60 p-4">
+              {upstreamRelaySection}
+            </div>
+          ) : null}
+        </div>
+      ) : (
+        upstreamRelaySection
+      )}
 
       <ConnectDeviceDialog
         open={connectOpen}

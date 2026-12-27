@@ -8,21 +8,27 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
   Check,
+  ChevronDown,
   Copy,
   Download,
   FileCode,
   FileImage,
   FileText,
+  FolderOpen,
+  FolderPlus,
   Info,
   Loader2,
+  MessageSquare,
   PenLine,
   Plus,
   Puzzle,
   RefreshCw,
   SquarePen,
+  Terminal,
+  Users,
   X,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
 import {
   extractPermissionToolCallId,
@@ -81,6 +87,16 @@ import { useSessionFeedback } from "@/hooks/use-session-feedback"
 import type { ComposerAgentPicker } from "@/components/chat/settings-agent-rail"
 import { ChatInput } from "@/components/chat/chat-input"
 import { WelcomeHero, WelcomeTip } from "@/components/chat/welcome-hero"
+import {
+  MultiAgentTeamDialog,
+  QuickLoginGuideDialog,
+} from "@/components/chat/multi-agent-team-dialog"
+import { GroupChatStudioDialog } from "@/components/chat/group-chat-studio-dialog"
+import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dialog"
+import {
+  excludeChatFolders,
+  filterTopLevelFolders,
+} from "@/lib/folder-display"
 import { useMobileUi } from "@/contexts/mobile-ui-context"
 import { CHAT_DOCK_PX } from "@/lib/chat-content-width"
 import type { ComposerInjectContent } from "@/components/chat/message-input"
@@ -486,6 +502,11 @@ export const ConversationTabView = memo(function ConversationTabView({
       ? (s.allFolders.find((f) => f.id === ownFolderId) ?? null)
       : null
   )
+  const openFolders = useAppWorkspaceStore((s) => s.folders)
+  const switchableWorkspaces = useMemo(
+    () => excludeChatFolders(filterTopLevelFolders(openFolders)),
+    [openFolders]
+  )
   const folderId = ownFolderId ?? 0
   const {
     bindConversationTab,
@@ -493,6 +514,7 @@ export const ConversationTabView = memo(function ConversationTabView({
     setTabRuntimeConversationId,
     pinTab,
     openNewConversationTab,
+    openChatModeTab,
     closeTab,
     confirmDraftAgent,
     setDraftAgentFromFallback,
@@ -561,6 +583,13 @@ export const ConversationTabView = memo(function ConversationTabView({
   )
   const [sendSignal, setSendSignal] = useState(0)
   const [composerDiagnosticsOpen, setComposerDiagnosticsOpen] = useState(false)
+  const [teamDialogOpen, setTeamDialogOpen] = useState(false)
+  const [groupStudioOpen, setGroupStudioOpen] = useState(false)
+  const [loginGuideOpen, setLoginGuideOpen] = useState(false)
+  const [workspacePopoverOpen, setWorkspacePopoverOpen] = useState(false)
+  const [workspaceBrowserOpen, setWorkspaceBrowserOpen] = useState(false)
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   const [hasSentMessage, setHasSentMessage] = useState(false)
   // One inbox for everything pushed into this tab's composer from outside it:
   // quoted transcript selections (append) and handed-back sends. Exactly one
@@ -3425,6 +3454,154 @@ export const ConversationTabView = memo(function ConversationTabView({
               )}
             >
               <WelcomeHero />
+              <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
+                <Popover
+                  open={workspacePopoverOpen}
+                  onOpenChange={setWorkspacePopoverOpen}
+                >
+                  <PopoverTrigger asChild>
+                    <button
+                      type="button"
+                      className="inline-flex h-8 items-center gap-1.5 rounded-full border border-primary/35 bg-primary/10 px-3 font-medium text-foreground shadow-2xs transition-colors hover:border-primary/60 hover:bg-primary/15"
+                      title={
+                        workingDirForConnection ??
+                        (isZh
+                          ? "点击切换或选择本机工作区目录"
+                          : "Click to switch or pick a local workspace directory")
+                      }
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 text-primary shrink-0" />
+                      <span className="max-w-[220px] truncate">
+                        {workingDirForConnection && !isChatDraft
+                          ? isZh
+                            ? `工作区：${workingDirForConnection.split("/").filter(Boolean).pop() ?? workingDirForConnection}`
+                            : `Workspace: ${workingDirForConnection.split("/").filter(Boolean).pop() ?? workingDirForConnection}`
+                          : isZh
+                            ? "工作区：未绑定（纯聊天）"
+                            : "Workspace: None (Chat)"}
+                      </span>
+                      <ChevronDown className="h-3 w-3 text-muted-foreground shrink-0" />
+                    </button>
+                  </PopoverTrigger>
+                  <PopoverContent align="center" className="w-72 p-1.5">
+                    <div className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setWorkspacePopoverOpen(false)
+                          setWorkspaceBrowserOpen(true)
+                        }}
+                        className="flex w-full items-center gap-2 rounded-lg bg-primary/10 px-2.5 py-2 text-left text-xs font-medium text-primary transition-colors hover:bg-primary/20"
+                      >
+                        <FolderPlus className="h-3.5 w-3.5 shrink-0" />
+                        <span>
+                          {isZh
+                            ? "浏览并打开本机文件夹…"
+                            : "Browse & Open Local Folder…"}
+                        </span>
+                      </button>
+
+                      {switchableWorkspaces.length > 0 && (
+                        <ScrollArea className="max-h-52 pt-1" x="hidden" y="scroll">
+                          <div className="space-y-0.5">
+                            <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                              {isZh ? "已打开的工作区" : "Open Workspaces"}
+                            </div>
+                            {switchableWorkspaces.map((ws) => {
+                              const selected =
+                                !isChatDraft && ws.id === ownFolderId
+                              return (
+                                <button
+                                  key={ws.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setWorkspacePopoverOpen(false)
+                                    openNewConversationTab(ws.id, ws.path, {
+                                      inheritFromActive: true,
+                                      retargetTabId: tabId,
+                                    })
+                                  }}
+                                  className={cn(
+                                    "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted",
+                                    selected && "bg-muted font-medium"
+                                  )}
+                                >
+                                  <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate">{ws.name}</div>
+                                    <div className="truncate text-[10px] text-muted-foreground">
+                                      {ws.path}
+                                    </div>
+                                  </div>
+                                  {selected && (
+                                    <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                                  )}
+                                </button>
+                              )
+                            })}
+                          </div>
+                        </ScrollArea>
+                      )}
+
+                      <div className="border-t border-border/60 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWorkspacePopoverOpen(false)
+                            openChatModeTab({ retargetTabId: tabId })
+                          }}
+                          className={cn(
+                            "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-muted",
+                            isChatDraft && "bg-muted font-medium"
+                          )}
+                        >
+                          <MessageSquare className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                          <span className="flex-1 truncate">
+                            {isZh
+                              ? "纯聊天模式（不绑定文件夹）"
+                              : "Chat Mode (no folder)"}
+                          </span>
+                          {isChatDraft && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </PopoverContent>
+                </Popover>
+                <button
+                  type="button"
+                  onClick={() => setWorkspaceBrowserOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border/80 bg-card/85 px-3 font-medium text-foreground/90 shadow-2xs transition-colors hover:border-primary/40 hover:bg-muted/80 hover:text-foreground"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
+                  {isZh ? "选择文件夹" : "Open Folder"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setGroupStudioOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border/80 bg-card/85 px-3 font-medium text-foreground/90 shadow-2xs transition-colors hover:border-primary/40 hover:bg-muted/80 hover:text-foreground"
+                >
+                  <Users className="h-3.5 w-3.5 text-primary" />
+                  {isZh ? "多智能体协作群" : "Group Chat Studio"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setTeamDialogOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border/80 bg-card/85 px-3 font-medium text-foreground/90 shadow-2xs transition-colors hover:border-primary/40 hover:bg-muted/80 hover:text-foreground"
+                >
+                  <Users className="h-3.5 w-3.5 text-muted-foreground" />
+                  {isZh ? "并行派发" : "Parallel Dispatch"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLoginGuideOpen(true)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-border/80 bg-card/85 px-3 font-medium text-foreground/90 shadow-2xs transition-colors hover:border-primary/40 hover:bg-muted/80 hover:text-foreground"
+                >
+                  <Terminal className="h-3.5 w-3.5 text-muted-foreground" />
+                  {isZh ? "CLI 登录指引" : "CLI Login Guide"}
+                </button>
+              </div>
               <ChatInput
                 // composerConnStatus (not connStatus): a chat draft mid-reconnect
                 // reads "connecting" until the connection's cwd matches, so the
@@ -3491,6 +3668,39 @@ export const ConversationTabView = memo(function ConversationTabView({
         open={composerDiagnosticsOpen}
         onOpenChange={setComposerDiagnosticsOpen}
         agentType={selectedAgent}
+      />
+      <MultiAgentTeamDialog
+        open={teamDialogOpen}
+        onOpenChange={setTeamDialogOpen}
+        folderId={folderId}
+        workingDir={workingDirForConnection}
+        defaultCoordinator={selectedAgent}
+        onInjectDelegationPrompt={(prompt) => {
+          handBackToComposer([{ type: "text", text: prompt }])
+        }}
+      />
+      {groupStudioOpen ? (
+        <GroupChatStudioDialog
+          open={groupStudioOpen}
+          onOpenChange={setGroupStudioOpen}
+          workingDir={workingDirForConnection}
+          folderId={folderId > 0 ? folderId : null}
+          defaultAgent={selectedAgent}
+        />
+      ) : null}
+      <QuickLoginGuideDialog
+        open={loginGuideOpen}
+        onOpenChange={setLoginGuideOpen}
+      />
+      <WorkspaceFolderDialog
+        open={workspaceBrowserOpen}
+        onOpenChange={setWorkspaceBrowserOpen}
+        onFolderOpened={(opened) => {
+          openNewConversationTab(opened.id, opened.path, {
+            inheritFromActive: true,
+            ...(ownTab?.conversationId == null ? { retargetTabId: tabId } : {}),
+          })
+        }}
       />
     </ConversationShell>
   )

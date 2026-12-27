@@ -65,7 +65,8 @@
       "computer_use": "Utilisation de l'ordinateur",
       "quick_messages": "Messages rapides",
       "voice": "Saisie vocale",
-      "logs": "Journaux d'exécution"
+      "logs": "Journaux d'exécution",
+      "wallpaper": "Moteur de fonds"
     }
   },
   "AppearanceSettings": {

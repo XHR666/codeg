@@ -1,15 +1,18 @@
 "use client"
 
 import {
+  Check,
+  Image as ImageIcon,
   Monitor,
   Moon,
   MoveHorizontal,
+  Palette,
   Sparkles,
   SquareTerminal,
   Sun,
   Type,
 } from "lucide-react"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { useLocale, useTranslations } from "next-intl"
 import { useTheme } from "next-themes"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -61,6 +64,14 @@ import { WorkspaceBackgroundSection } from "./workspace-background-section"
 import { IslandGapSection } from "./island-gap-section"
 import { CustomStyleSection } from "./custom-style-section"
 import { ChatHtmlSettingsSection } from "./chat-html-settings"
+import { WallpaperEngineEmbedded } from "./wallpaper-settings"
+import { setMpkgWallpaperEnabled } from "@/lib/mpkg-wallpaper-host"
+import {
+  getWallpaperStoreSnapshot,
+  loadWallpaperSettings,
+  subscribeWallpaperStore,
+  updateWallpaperSettings,
+} from "@/lib/wallpaper-store"
 
 /**
  * 屏幕可用宽度（CSS px），用作聊天宽度滑块上限的依据——主窗口铺满屏幕时聊天列
@@ -250,6 +261,8 @@ export function TerminalColorsSection() {
 
 export function AppearanceSettings() {
   const t = useTranslations("AppearanceSettings")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   const { theme, resolvedTheme, setTheme } = useTheme()
   const { themeColor, setThemeColor } = useThemeColor()
   const { extensionTheme, setExtensionTheme } = useAppearance()
@@ -266,6 +279,34 @@ export function AppearanceSettings() {
   const { chatAnimations, setChatAnimations } = useChatAnimationsSetting()
   const { chatContentWidth, setChatContentWidth } = useChatContentWidth()
   const [screenWidth] = useState(readScreenWidth)
+  const [pageTab, setPageTab] = useState<"theme-wallpaper" | "display-layout">(
+    "theme-wallpaper"
+  )
+  // Mutually exclusive surface mode: "default" (Codeg built-in theme colors & static bg)
+  // vs "wallpaper" (Built-in Native Rust Wallpaper Engine).
+  const [surfaceMode, setSurfaceMode] = useState<"default" | "wallpaper">(() =>
+    getWallpaperStoreSnapshot().settings.enabled ? "wallpaper" : "default"
+  )
+
+  useEffect(() => {
+    void loadWallpaperSettings().then((s) => {
+      setSurfaceMode(s.enabled ? "wallpaper" : "default")
+    })
+    return subscribeWallpaperStore(() => {
+      setSurfaceMode(
+        getWallpaperStoreSnapshot().settings.enabled ? "wallpaper" : "default"
+      )
+    })
+  }, [])
+
+  const handleSurfaceModeChange = (next: "default" | "wallpaper") => {
+    setSurfaceMode(next)
+    const isWp = next === "wallpaper"
+    updateWallpaperSettings({ enabled: isWp }, { immediate: true })
+    if (!isWp) {
+      setMpkgWallpaperEnabled(false)
+    }
+  }
   // 宽度以 100% 缩放下的 px 计（随缩放一起放大），所以同一块屏幕在高缩放下能放下
   // 的宽度更小。
   const chatWidthMax = chatContentWidthCeiling(screenWidth, zoomLevel / 100)
@@ -280,7 +321,39 @@ export function AppearanceSettings() {
   return (
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
-        {/* ===== Theme Mode ===== */}
+        {/* Top-level tab switcher keeps Theme & Wallpaper clean without Zoom/Font/Chat clutter below */}
+        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-card p-1.5">
+          <button
+            type="button"
+            onClick={() => setPageTab("theme-wallpaper")}
+            className={cn(
+              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors sm:flex-none",
+              pageTab === "theme-wallpaper"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+            )}
+          >
+            <Palette className="size-3.5" />
+            {isZh ? "主题与壁纸" : "Theme & Wallpaper"}
+          </button>
+          <button
+            type="button"
+            onClick={() => setPageTab("display-layout")}
+            className={cn(
+              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors sm:flex-none",
+              pageTab === "display-layout"
+                ? "bg-primary text-primary-foreground shadow-xs"
+                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+            )}
+          >
+            <Type className="size-3.5" />
+            {isZh ? "缩放、字体与聊天显示" : "Zoom, Fonts & Chat Display"}
+          </button>
+        </div>
+
+        {pageTab === "theme-wallpaper" ? (
+          <>
+            {/* ===== Theme Mode ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
             <Sun className="h-4 w-4 text-muted-foreground" />
@@ -339,71 +412,186 @@ export function AppearanceSettings() {
           </div>
         </section>
 
-        {/* ===== Theme Color ===== */}
-        <section className="rounded-xl border bg-card p-4 space-y-4">
-          <div className="flex items-center gap-2">
-            <span
-              className="size-4 rounded-full border"
-              style={{ backgroundColor: THEME_COLOR_PREVIEW[themeColor] }}
-              aria-hidden
-            />
-            <h2 className="text-sm font-semibold">
-              {t("themeColor.sectionTitle")}
-            </h2>
+        {/* ===== Mutually Exclusive Surface Mode: Default Appearance vs Wallpaper Engine ===== */}
+        <section className="rounded-xl border bg-card p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Palette className="h-4 w-4 text-primary" />
+              <h2 className="text-sm font-semibold">
+                {isZh
+                  ? "界面外观与壁纸模式（二选一互斥）"
+                  : "Appearance & Wallpaper Mode (Mutually Exclusive)"}
+              </h2>
+            </div>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+              {surfaceMode === "wallpaper"
+                ? isZh
+                  ? "当前：壁纸引擎接管"
+                  : "Active: Wallpaper Engine"
+                : isZh
+                  ? "当前：默认静态外观"
+                  : "Active: Default Appearance"}
+            </span>
           </div>
-
-          <p className="text-xs text-muted-foreground leading-5">
-            {t("themeColor.sectionDescription")}
+          <p className="text-xs leading-5 text-muted-foreground">
+            {isZh
+              ? "默认静态主题色与壁纸引擎为互斥状态：启用壁纸引擎时将自动接管背景、磨砂与配色；切回默认外观时立即关闭壁纸引擎，避免样式叠加冲突。"
+              : "Default static appearance and Wallpaper Engine are mutually exclusive to prevent overlapping backgrounds or conflicting frosted themes."}
           </p>
 
-          <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
-            {THEME_COLORS.map((color) => {
-              const isActive = themeColor === color && !extensionThemeShown
-              return (
-                <button
-                  key={color}
-                  type="button"
-                  onClick={() => {
-                    setThemeColor(color as ThemeColor)
-                    // A built-in preset replaces an extension theme.
-                    if (extensionTheme !== null) setExtensionTheme(null)
-                  }}
-                  aria-pressed={isActive}
-                  className={cn(
-                    "flex items-center gap-2 rounded-md border px-3 py-2 text-xs transition-colors",
-                    "hover:bg-accent hover:text-accent-foreground",
-                    isActive && "border-primary ring-2 ring-primary/30"
-                  )}
-                >
-                  <span
-                    className="size-4 shrink-0 rounded-full border"
-                    style={{ backgroundColor: THEME_COLOR_PREVIEW[color] }}
-                    aria-hidden
-                  />
-                  <span className="truncate">
-                    {t(`themeColor.options.${color}`)}
+          <div className="grid gap-2.5 sm:grid-cols-2">
+            <button
+              type="button"
+              onClick={() => handleSurfaceModeChange("default")}
+              aria-pressed={surfaceMode === "default"}
+              className={cn(
+                "flex items-start gap-3 rounded-xl border p-3 text-left transition-all",
+                surfaceMode === "default"
+                  ? "border-primary bg-primary/8 ring-1 ring-primary/35"
+                  : "border-border bg-background/60 hover:border-primary/40 hover:bg-muted/40"
+              )}
+            >
+              <span
+                className={cn(
+                  "mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg",
+                  surfaceMode === "default"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted text-muted-foreground"
+                )}
+              >
+                <Palette className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                  <span>{isZh ? "默认静态外观" : "Default Static Appearance"}</span>
+                  {surfaceMode === "default" ? (
+                    <Check className="size-3.5 text-primary" />
+                  ) : null}
+                </div>
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  {isZh
+                    ? "使用 Codeg 内置主题色预设、自定义样式与静态工作区背景（自动关闭动态壁纸）"
+                    : "Use Codeg built-in accent colors, custom CSS, and static background"}
+                </p>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSurfaceModeChange("wallpaper")}
+              aria-pressed={surfaceMode === "wallpaper"}
+              className={cn(
+                "flex items-start gap-3 rounded-xl border p-3 text-left transition-all",
+                surfaceMode === "wallpaper"
+                  ? "border-primary bg-primary/8 ring-1 ring-primary/35"
+                  : "border-border bg-background/60 hover:border-primary/40 hover:bg-muted/40"
+              )}
+            >
+              <span
+                className={cn(
+                  "mt-0.5 grid size-8 shrink-0 place-items-center rounded-lg",
+                  surfaceMode === "wallpaper"
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-muted text-muted-foreground"
+                )}
+              >
+                <ImageIcon className="size-4" />
+              </span>
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                  <span>
+                    {isZh ? "内置壁纸引擎（Rust 原生）" : "Native Wallpaper Engine (Rust)"}
                   </span>
-                </button>
-              )
-            })}
+                  {surfaceMode === "wallpaper" ? (
+                    <Check className="size-3.5 text-primary" />
+                  ) : null}
+                </div>
+                <p className="text-[11px] leading-snug text-muted-foreground">
+                  {isZh
+                    ? "支持视频 / 图片 / .mpkg / HTML 网页壁纸、悬浮毛玻璃、缩略图、ffmpeg 转码与定时轮播"
+                    : "Video, image, .mpkg, and HTML wallpapers with frosted cards, thumbnails, ffmpeg transcoding, and rotation"}
+                </p>
+              </div>
+            </button>
           </div>
-
-          <ExtensionThemeOptions choices={extensionThemes} />
-
-          <p className="text-2xs text-muted-foreground">
-            {t("themeColor.current", {
-              // The extension theme in place of the preset names itself.
-              color:
-                shownExtensionTheme !== null
-                  ? shownExtensionTheme.title
-                  : t(`themeColor.options.${themeColor}`),
-            })}
-          </p>
         </section>
 
-        {/* ===== Custom style (token overrides + free-form CSS) ===== */}
-        <CustomStyleSection />
+        {surfaceMode === "wallpaper" ? (
+          <WallpaperEngineEmbedded />
+        ) : (
+          <>
+            {/* ===== Theme Color ===== */}
+            <section className="rounded-xl border bg-card p-4 space-y-4">
+              <div className="flex items-center gap-2">
+                <span
+                  className="size-4 rounded-full border"
+                  style={{ backgroundColor: THEME_COLOR_PREVIEW[themeColor] }}
+                  aria-hidden
+                />
+                <h2 className="text-sm font-semibold">
+                  {t("themeColor.sectionTitle")}
+                </h2>
+              </div>
 
+              <p className="text-xs text-muted-foreground leading-5">
+                {t("themeColor.sectionDescription")}
+              </p>
+
+              <div className="grid grid-cols-3 gap-2 sm:grid-cols-4 md:grid-cols-6">
+                {THEME_COLORS.map((color) => {
+                  const isActive = themeColor === color && !extensionThemeShown
+                  return (
+                    <button
+                      key={color}
+                      type="button"
+                      onClick={() => {
+                        setThemeColor(color as ThemeColor)
+                        // A built-in preset replaces an extension theme.
+                        if (extensionTheme !== null) setExtensionTheme(null)
+                      }}
+                      aria-pressed={isActive}
+                      className={cn(
+                        "flex items-center gap-2 rounded-md border px-3 py-2 text-xs transition-colors",
+                        "hover:bg-accent hover:text-accent-foreground",
+                        isActive && "border-primary ring-2 ring-primary/30"
+                      )}
+                    >
+                      <span
+                        className="size-4 shrink-0 rounded-full border"
+                        style={{ backgroundColor: THEME_COLOR_PREVIEW[color] }}
+                        aria-hidden
+                      />
+                      <span className="truncate">
+                        {t(`themeColor.options.${color}`)}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+
+              <ExtensionThemeOptions choices={extensionThemes} />
+
+              <p className="text-2xs text-muted-foreground">
+                {t("themeColor.current", {
+                  // The extension theme in place of the preset names itself.
+                  color:
+                    shownExtensionTheme !== null
+                      ? shownExtensionTheme.title
+                      : t(`themeColor.options.${themeColor}`),
+                })}
+              </p>
+            </section>
+
+            {/* ===== Custom style (token overrides + free-form CSS) ===== */}
+            <CustomStyleSection />
+
+            {/* ===== Workspace background ===== */}
+            {mobileUi ? null : <WorkspaceBackgroundSection />}
+          </>
+        )}
+          </>
+        ) : (
+          <>
         {/* ===== Zoom Level ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
@@ -453,11 +641,6 @@ export function AppearanceSettings() {
         {/* ===== Island gap ===== */}
         {/* Not on the phone, whose workspace has no islands side by side. */}
         {mobileUi ? null : <IslandGapSection />}
-
-        {/* ===== Workspace background ===== */}
-        {/* Not on the phone either: the picture sits behind the desktop
-            workspace's islands, which the phone's screens do not have. */}
-        {mobileUi ? null : <WorkspaceBackgroundSection />}
 
         {/* ===== Chat animations ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
@@ -546,6 +729,8 @@ export function AppearanceSettings() {
         {/* ===== Desktop Pet ===== */}
         {/* A pet lives on the desktop, over the computer's other windows. */}
         {mobileUi ? null : <PetManagerSection />}
+          </>
+        )}
       </div>
     </ScrollArea>
   )

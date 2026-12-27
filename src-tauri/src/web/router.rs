@@ -133,6 +133,7 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
 
     let web_auth_for_ws = web_auth.clone();
     let web_auth_for_srn = web_auth.clone();
+    let web_auth_for_wallpaper = web_auth.clone();
     let token_for_cli_hello = web_auth.token.clone();
 
     let api = Router::new()
@@ -1510,6 +1511,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::version_control::get_github_accounts),
         )
         .route(
+            "/detect_gh_cli_account",
+            post(handlers::version_control::detect_gh_cli_account),
+        )
+        .route(
+            "/import_gh_cli_account",
+            post(handlers::version_control::import_gh_cli_account),
+        )
+        .route(
             "/update_github_accounts",
             post(handlers::version_control::update_github_accounts),
         )
@@ -2719,6 +2728,39 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             "/background_clear",
             post(handlers::background::background_clear),
         )
+        // ─── Wallpaper Engine ───
+        .route(
+            "/wallpaper_get_settings",
+            post(handlers::wallpaper::wallpaper_get_settings),
+        )
+        .route(
+            "/wallpaper_save_settings",
+            post(handlers::wallpaper::wallpaper_save_settings),
+        )
+        .route(
+            "/wallpaper_scan",
+            post(handlers::wallpaper::wallpaper_scan),
+        )
+        .route(
+            "/wallpaper_upload",
+            post(handlers::wallpaper::wallpaper_upload).layer(DefaultBodyLimit::disable()),
+        )
+        .route(
+            "/wallpaper_transcode",
+            post(handlers::wallpaper::wallpaper_transcode),
+        )
+        .route(
+            "/wallpaper_cache_stats",
+            post(handlers::wallpaper::wallpaper_cache_stats),
+        )
+        .route(
+            "/wallpaper_cache_clear",
+            post(handlers::wallpaper::wallpaper_cache_clear),
+        )
+        .route(
+            "/wallpaper_delete",
+            post(handlers::wallpaper::wallpaper_delete),
+        )
         .route(
             "/background_market_search",
             post(handlers::background::background_market_search),
@@ -3031,6 +3073,31 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
         .route(
             "/backup_download/{ticket}",
             get(handlers::backup::backup_download),
+        )
+        .route(
+            "/wallpaper/stream",
+            get(handlers::wallpaper::wallpaper_stream)
+                .layer(Extension(web_auth_for_wallpaper.clone())),
+        )
+        .route(
+            "/wallpaper/thumb",
+            get(handlers::wallpaper::wallpaper_thumb)
+                .layer(Extension(web_auth_for_wallpaper.clone())),
+        )
+        .route(
+            "/wallpaper/probe",
+            get(handlers::wallpaper::wallpaper_probe)
+                .layer(Extension(web_auth_for_wallpaper.clone())),
+        )
+        .route(
+            "/wallpaper/transcode_status",
+            get(handlers::wallpaper::wallpaper_transcode_status)
+                .layer(Extension(web_auth_for_wallpaper.clone())),
+        )
+        .route(
+            "/wallpaper/web/{root_b64}/{*rel_path}",
+            get(handlers::wallpaper::wallpaper_web)
+                .layer(Extension(web_auth_for_wallpaper)),
         )
         // iframe panels' resources (extensions plan §8.4 P7b): an iframe's
         // sub-resource request cannot carry a Bearer header, so every URL

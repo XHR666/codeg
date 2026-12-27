@@ -11,8 +11,9 @@ import {
   PinOff,
   SquarePen,
   Trash2,
+  Users,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { useImeGuard } from "@/hooks/use-ime-guard"
 import {
   deleteConversation,
@@ -22,6 +23,7 @@ import {
 } from "@/lib/api"
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { ConversationHeaderFolderPicker } from "@/components/chat/conversation-context-bar"
+import { GroupChatStudioDialog } from "@/components/chat/group-chat-studio-dialog"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
@@ -108,6 +110,8 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
   status,
 }: ConversationDetailHeaderProps) {
   const t = useTranslations("Folder.conversationCard")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   const ime = useImeGuard()
   const tConv = useTranslations("Folder.conversation")
   const tStatus = useTranslations("Folder.statusLabels")
@@ -153,6 +157,13 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
       : (s.conversations.find((c) => c.id === conversationId)?.git_branch ??
         null)
   )
+  const agentType = useAppWorkspaceStore((s) =>
+    conversationId == null
+      ? null
+      : (s.conversations.find((c) => c.id === conversationId)?.agent_type ??
+        null)
+  )
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false)
   const isMobile = useIsMobile()
   // The header row is the extension buttons' size container while
   // extensions are on (extensions plan §8.5).
@@ -313,7 +324,24 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
           </div>
         ) : null}
       </div>
-      <div className="flex shrink-0 items-center">
+      <div className="flex shrink-0 items-center gap-1">
+        {persisted ? (
+          <button
+            type="button"
+            onClick={() => setGroupDialogOpen(true)}
+            className="inline-flex h-7 items-center gap-1 rounded-full border border-border/80 bg-card/85 px-2 text-xs font-medium text-foreground/90 transition-colors hover:border-primary/40 hover:bg-muted/80 hover:text-foreground"
+            title={
+              isZh
+                ? "基于当前对话拉起多智能体协作群组"
+                : "Start a multi-agent group chat from this conversation"
+            }
+          >
+            <Users className="size-3.5 text-primary shrink-0" />
+            <span className="hidden sm:inline">
+              {isZh ? "拉起协作群" : "Group Chat"}
+            </span>
+          </button>
+        ) : null}
         {/* Extension session actions (plan §8.5); nothing while extensions
             are off. */}
         <ExtensionSessionHeaderActions
@@ -352,6 +380,13 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
                 <Pin className="h-4 w-4" />
               )}
               {isPinned ? t("unpin") : t("pin")}
+            </DropdownMenuItem>
+            <DropdownMenuItem
+              disabled={!persisted}
+              onSelect={() => setGroupDialogOpen(true)}
+            >
+              <Users className="h-4 w-4" />
+              {isZh ? "基于此对话拉起协作群" : "Start Multi-Agent Group"}
             </DropdownMenuItem>
             <DropdownMenuItem
               disabled={!persisted}
@@ -461,6 +496,23 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
           model={details.model}
         />
       )}
+
+      {groupDialogOpen && persisted ? (
+        <GroupChatStudioDialog
+          open={groupDialogOpen}
+          onOpenChange={setGroupDialogOpen}
+          workingDir={folderPath}
+          folderId={folderId}
+          defaultAgent={agentType ?? undefined}
+          sourceConversation={{
+            folderConversationId: conversationId,
+            agentType: agentType ?? undefined,
+            title: displayTitle,
+            workingDir: folderPath,
+            folderId,
+          }}
+        />
+      ) : null}
     </div>
   )
 })

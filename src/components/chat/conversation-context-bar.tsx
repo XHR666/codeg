@@ -3,7 +3,13 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslations } from "next-intl"
 import { toast } from "sonner"
-import { Check, ChevronDown, Folder, MessageSquare } from "lucide-react"
+import {
+  Check,
+  ChevronDown,
+  Folder,
+  FolderPlus,
+  MessageSquare,
+} from "lucide-react"
 import type { OverlayScrollbarsComponentRef } from "overlayscrollbars-react"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions, useTabStore } from "@/contexts/tab-context"
@@ -34,6 +40,7 @@ import {
 import { FolderAliasLabel } from "@/components/conversations/folder-alias-label"
 import { FolderOptionItem } from "@/components/shared/folder-select"
 import { BranchDropdown } from "@/components/layout/branch-dropdown"
+import { WorkspaceFolderDialog } from "@/components/layout/workspace-folder-dialog"
 
 interface ConversationContextBarProps {
   extraContent?: React.ReactNode
@@ -270,6 +277,11 @@ export const ConversationFolderBranchPicker = memo(
     override,
   }: ConversationFolderBranchPickerProps) {
     const t = useTranslations("Folder.conversationContextBar")
+    const isZh =
+      /[\u4e00-\u9fff]/.test(t("chatModeLabel")) ||
+      (typeof document !== "undefined" &&
+        document.documentElement.lang?.toLowerCase().startsWith("zh"))
+    const [workspaceDialogOpen, setWorkspaceDialogOpen] = useState(false)
     const tabs = useTabStore((s) => s.tabs)
     const activeTabId = useTabStore((s) => s.activeTabId)
     const { openNewConversationTab, openChatModeTab } = useTabActions()
@@ -374,6 +386,10 @@ export const ConversationFolderBranchPicker = memo(
           labelSearch={t("searchFolder")}
           labelChatMode={t("chatModeLabel")}
           isChatMode={isChatMode}
+          labelOpenLocalFolder={
+            isZh ? "浏览 / 打开本机文件夹…" : "Browse / Open local folder…"
+          }
+          onOpenLocalFolder={() => setWorkspaceDialogOpen(true)}
           onSelectChatMode={() => {
             if (override) {
               override.onSelectChatMode()
@@ -403,6 +419,23 @@ export const ConversationFolderBranchPicker = memo(
             every tile's chip live; self-hides in chat mode and offers an init
             option for a non-git folder. */}
         <BranchDropdown folder={ownFolder} isChatMode={isChatMode} />
+
+        <WorkspaceFolderDialog
+          open={workspaceDialogOpen}
+          onOpenChange={setWorkspaceDialogOpen}
+          onFolderOpened={(opened) => {
+            if (override) {
+              override.onSelectFolder(opened.id, opened.path)
+              return
+            }
+            openNewConversationTab(opened.id, opened.path, {
+              inheritFromActive: true,
+              ...(ownTab?.conversationId == null && ownTab
+                ? { retargetTabId: ownTab.id }
+                : {}),
+            })
+          }}
+        />
       </>
     )
   }
@@ -462,6 +495,9 @@ interface FolderPickerProps {
   isChatMode: boolean
   /** Select folderless chat mode. */
   onSelectChatMode: () => void
+  /** Optional: browse and open any local folder directly from the picker. */
+  labelOpenLocalFolder?: string
+  onOpenLocalFolder?: () => void
   /** Trigger appearance. `"chip"` (default) = folder icon + name + chevron, the
    *  compact below-input row (mobile). `"header"` = bare text sized to the
    *  conversation title, alias-aware, themed while editable — the desktop
@@ -484,6 +520,8 @@ const FolderPicker = memo(function FolderPicker({
   labelChatMode,
   isChatMode,
   onSelectChatMode,
+  labelOpenLocalFolder,
+  onOpenLocalFolder,
   variant = "chip",
   alias = null,
 }: FolderPickerProps) {
@@ -581,6 +619,21 @@ const FolderPicker = memo(function FolderPicker({
             <div className="sticky bottom-0 bg-popover">
               <CommandSeparator />
               <CommandGroup forceMount>
+                {onOpenLocalFolder && (
+                  <CommandItem
+                    value="__open_local_folder__ browse open folder workspace"
+                    forceMount
+                    onSelect={() => {
+                      setOpen(false)
+                      onOpenLocalFolder()
+                    }}
+                  >
+                    <FolderPlus className="h-4 w-4 text-primary" />
+                    <span className="flex-1 truncate font-medium text-primary">
+                      {labelOpenLocalFolder ?? "Open local folder…"}
+                    </span>
+                  </CommandItem>
+                )}
                 <CommandItem
                   value="__chat_mode__ no folder chat mode"
                   forceMount

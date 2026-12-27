@@ -10,7 +10,9 @@
 //! silently change which identity a task writes with.
 
 use std::collections::HashMap;
+use std::process::Stdio;
 use std::sync::{LazyLock, RwLock};
+use std::time::{Duration, Instant};
 
 use sea_orm::DatabaseConnection;
 
@@ -104,44 +106,42 @@ pub async fn resolve_forge_auth(
         // Nothing configured for this host is the ONE auth miss the user can
         // act on, so it gets its own variant (and with it an i18n key + an
         // "add an account" affordance in the workbench).
-        None => unpinned_account(&on_host)
-            .ok_or_else(|| {
-                // …unless there is no reason to believe this host is a forge we
-                // speak at all: nothing configured for it, nothing detected on
-                // it, AND a name that does not claim to be GitHub or GitLab.
-                // Telling a Bitbucket or Gitee user their "GitHub account" is
-                // missing sends them to add a credential that would not help.
-                // Note the test is for accounts on the HOST, not for the ones
-                // that serve `provider` — the same deliberate optimism as
-                // `HostProfile::recognized`, and for the same reason: a
-                // configured host keeps the behaviour it has, whichever forge a
-                // caller thinks it is.
+        None => match unpinned_account(&on_host) {
+            Some(found) => found,
+            None => {
+                // Production fallback: if no stored github.com account exists,
+                // seamlessly honor an active local `gh` CLI login so users who
+                // already ran `gh auth login` do not have to sign in twice.
+                #[cfg(not(test))]
+                if provider == ForgeProvider::GitHub && host == "github.com" {
+                    if let Some(gh) = detect_gh_cli_credentials_cached().await {
+                        return Ok(ResolvedAuth {
+                            api_base: "https://api.github.com".to_string(),
+                            provider: ForgeProvider::GitHub,
+                            server_host: "github.com".to_string(),
+                            account_id: GH_CLI_SYNTHETIC_ACCOUNT_ID.to_string(),
+                            username: gh.username,
+                            avatar_url: gh.avatar_url,
+                            token: gh.token,
+                            scopes: gh.scopes,
+                        });
+                    }
+                }
                 let configured = settings
                     .accounts
                     .iter()
                     .any(|a| host_of_server_url(&a.server_url) == host);
-                // The probe's verdict vouches for a host exactly as an account
-                // or a forge-claiming name does, and it has to be consulted
-                // HERE or the two halves of this file contradict each other:
-                // `host_profile` marks a detected GitLab `recognized`, which is
-                // what lets the panel spend a request on it, and this function
-                // would then answer that request with "not a forge we speak" —
-                // about an instance codeg positively identified. What such a
-                // user is missing is an ACCOUNT, and that is what to say.
-                //
-                // Only a POSITIVE verdict counts. `Some(None)` is "asked, and
-                // it is not a GitLab", which is the Bitbucket/Gitee case the
-                // name rule already owns and must keep owning.
                 let detected = recall_verdict(&host).flatten().is_some();
                 if !configured && !detected && provider_from_host_name(&host).is_none() {
-                    ForgeError::UnsupportedHost { host: host.clone() }
+                    return Err(ForgeError::UnsupportedHost { host: host.clone() });
                 } else {
-                    ForgeError::NoAccount {
+                    return Err(ForgeError::NoAccount {
                         provider,
                         host: host.clone(),
-                    }
+                    });
                 }
-            })?,
+            }
+        },
     };
 
     let token = crate::keyring_store::get_token(&account.id)
@@ -170,7 +170,14 @@ pub async fn has_account(
     let host = server_host.trim().to_ascii_lowercase();
     match load_accounts(conn).await {
         Ok(settings) => {
-            unpinned_account(&serving_accounts(&settings.accounts, &host, provider)).is_some()
+            if unpinned_account(&serving_accounts(&settings.accounts, &host, provider)).is_some() {
+                return true;
+            }
+            #[cfg(not(test))]
+            if provider == ForgeProvider::GitHub && host == "github.com" {
+                return detect_gh_cli_credentials_cached().await.is_some();
+            }
+            false
         }
         Err(_) => false,
     }
@@ -179,7 +186,190 @@ pub async fn has_account(
 /// The stored accounts, read once for many hosts ([`local_account_in`]):
 /// an error when they cannot be read — never taken for "none".
 pub async fn local_accounts(conn: &DatabaseConnection) -> Result<Vec<GitHubAccount>, ForgeError> {
-    Ok(load_accounts(conn).await?.accounts)
+    let mut accounts = load_accounts(conn).await?.accounts;
+    #[cfg(not(test))]
+    {
+        let has_github = accounts.iter().any(|a| {
+            host_of_server_url(&a.server_url) == "github.com" && serves(a, ForgeProvider::GitHub)
+        });
+        if !has_github {
+            if let Some(gh) = detect_gh_cli_credentials_cached().await {
+                accounts.push(gh.to_account_record());
+            }
+        }
+    }
+    Ok(accounts)
+}
+
+pub const GH_CLI_SYNTHETIC_ACCOUNT_ID: &str = "gh-cli-github";
+
+/// Credentials detected from the local `gh` CLI installation.
+/// Token is intentionally redacted in `Debug`.
+#[derive(Clone)]
+pub struct GhCliCredentials {
+    pub username: String,
+    pub token: String,
+    pub scopes: Vec<String>,
+    pub avatar_url: Option<String>,
+}
+
+impl std::fmt::Debug for GhCliCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GhCliCredentials")
+            .field("username", &self.username)
+            .field("scopes", &self.scopes)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+impl GhCliCredentials {
+    pub fn to_account_record(&self) -> GitHubAccount {
+        GitHubAccount {
+            id: format!("gh-cli-{}", self.username.to_ascii_lowercase()),
+            server_url: "https://github.com".to_string(),
+            username: self.username.clone(),
+            scopes: self.scopes.clone(),
+            avatar_url: self.avatar_url.clone(),
+            is_default: true,
+            created_at: chrono::Utc::now().to_rfc3339(),
+            provider: Some("github".to_string()),
+        }
+    }
+}
+
+static GH_CLI_CACHE: LazyLock<RwLock<Option<(Instant, Option<GhCliCredentials>)>>> =
+    LazyLock::new(|| RwLock::new(None));
+const GH_CLI_CACHE_TTL: Duration = Duration::from_secs(30);
+
+/// Detect local `gh` CLI authentication with a 30-second in-memory cache.
+pub async fn detect_gh_cli_credentials_cached() -> Option<GhCliCredentials> {
+    if let Ok(guard) = GH_CLI_CACHE.read() {
+        if let Some((at, cached)) = guard.as_ref() {
+            if at.elapsed() < GH_CLI_CACHE_TTL {
+                return cached.clone();
+            }
+        }
+    }
+    let fresh = detect_gh_cli_credentials().await;
+    if let Ok(mut guard) = GH_CLI_CACHE.write() {
+        *guard = Some((Instant::now(), fresh.clone()));
+    }
+    fresh
+}
+
+/// Parse the active `github.com` username from `$GH_CONFIG_DIR/hosts.yml`
+/// (or `~/.config/gh/hosts.yml`). Never reads tokens from YAML directly.
+fn read_gh_hosts_username() -> Option<String> {
+    let config_dir = std::env::var_os("GH_CONFIG_DIR")
+        .filter(|v| !v.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("XDG_CONFIG_HOME")
+                .filter(|v| !v.is_empty())
+                .map(|p| std::path::PathBuf::from(p).join("gh"))
+        })
+        .or_else(|| dirs::home_dir().map(|h| h.join(".config").join("gh")))?;
+    let content = std::fs::read_to_string(config_dir.join("hosts.yml")).ok()?;
+    let mut in_github = false;
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.len() - raw_line.trim_start().len();
+        if indent == 0 {
+            in_github = trimmed.trim_end_matches(':') == "github.com";
+            continue;
+        }
+        if in_github {
+            if let Some(rest) = trimmed.strip_prefix("user:") {
+                let user = rest.trim().trim_matches('"').trim_matches('\'');
+                if !user.is_empty() {
+                    return Some(user.to_string());
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Probe the local `gh` CLI for an authenticated `github.com` token and user.
+/// Safe on machines without `gh` installed (returns `None` cleanly).
+pub async fn detect_gh_cli_credentials() -> Option<GhCliCredentials> {
+    let mut cmd = tokio::process::Command::new("gh");
+    cmd.args(["auth", "token", "--hostname", "github.com"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let output = tokio::time::timeout(Duration::from_secs(4), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if token.is_empty() {
+        return None;
+    }
+
+    let mut username = read_gh_hosts_username();
+    let mut scopes = Vec::new();
+    let mut avatar_url = None;
+
+    // Best-effort lightweight enrichment from GitHub API (scopes + avatar + login).
+    if let Ok(client) = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(4))
+        .timeout(Duration::from_secs(6))
+        .user_agent("codeg")
+        .build()
+    {
+        if let Ok(resp) = client
+            .get("https://api.github.com/user")
+            .header("Authorization", format!("Bearer {token}"))
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                if let Some(raw_scopes) = resp
+                    .headers()
+                    .get("x-oauth-scopes")
+                    .and_then(|v| v.to_str().ok())
+                {
+                    scopes = raw_scopes
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(login) = json
+                        .get("login")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        username = Some(login.to_string());
+                    }
+                    avatar_url = json
+                        .get("avatar_url")
+                        .and_then(serde_json::Value::as_str)
+                        .map(String::from);
+                }
+            }
+        }
+    }
+
+    let username = username.unwrap_or_else(|| "github-cli".to_string());
+    Some(GhCliCredentials {
+        username,
+        token,
+        scopes,
+        avatar_url,
+    })
 }
 
 /// The forge an account stored for `server_host` serves it as, when one

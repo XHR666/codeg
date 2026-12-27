@@ -656,7 +656,7 @@ function MobileFolderWorkspaceShell({
           className="w-[85%] max-w-[22.5rem] bg-sidebar p-0"
         >
           <DrawerTitle className="sr-only">Sidebar</DrawerTitle>
-          <Sidebar />
+          <Sidebar keepMounted />
         </DrawerContent>
       </Drawer>
 
@@ -675,7 +675,7 @@ function MobileFolderWorkspaceShell({
           className="w-[85%] max-w-[22.5rem] p-0"
         >
           <DrawerTitle className="sr-only">Panel</DrawerTitle>
-          <AuxPanel />
+          <AuxPanel keepMounted />
         </DrawerContent>
       </Drawer>
 
@@ -1166,8 +1166,14 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
   // anything from it — they take their state from context — so React bails
   // out of re-rendering their (large) subtrees instead of redoing the whole
   // workspace each frame.
-  const sidebarElement = useMemo(() => <Sidebar />, [])
-  const auxElement = useMemo(() => <AuxPanel />, [])
+  const sidebarElement = useMemo(
+    () => <Sidebar keepMounted={sidebarAnimating} />,
+    [sidebarAnimating]
+  )
+  const auxElement = useMemo(
+    () => <AuxPanel keepMounted={auxAnimating} />,
+    [auxAnimating]
+  )
   // Inside an island, which gives the terminal its fill (see TerminalPanel).
   const terminalElement = useMemo(() => <TerminalPanel island />, [])
   const workspaceElement = useMemo(
@@ -1235,7 +1241,17 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
             {/* The sidebar draws its own island under the window-chrome row
                 (sidebar.tsx); `sidebar-island` (globals.css) points its
                 sidebar colors at the island ones. */}
-            <div className="sidebar-island h-full min-h-0 overflow-hidden">
+            <div
+              data-panel-slide-enter={
+                sidebarAnimating && sidebarOpen ? "left" : undefined
+              }
+              className={cn(
+                "sidebar-island h-full min-h-0 overflow-hidden transition-[opacity,transform] duration-240 ease-out",
+                sidebarOpen
+                  ? "translate-x-0 opacity-100"
+                  : "-translate-x-3 opacity-0 pointer-events-none"
+              )}
+            >
               {sidebarElement}
             </div>
           </ResizablePanel>
@@ -1317,7 +1333,19 @@ function FolderWorkspaceShell({ children }: { children: React.ReactNode }) {
           >
             {/* On the canvas: the panel draws its own island, with its tab
               rail beside it on the canvas. */}
-            <div className="h-full min-h-0 overflow-hidden">{auxElement}</div>
+            <div
+              data-panel-slide-enter={
+                auxAnimating && auxOpen ? "right" : undefined
+              }
+              className={cn(
+                "h-full min-h-0 overflow-hidden transition-[opacity,transform] duration-240 ease-out",
+                auxOpen
+                  ? "translate-x-0 opacity-100"
+                  : "translate-x-3 opacity-0 pointer-events-none"
+              )}
+            >
+              {auxElement}
+            </div>
           </ResizablePanel>
         </ResizablePanelGroup>
       </div>

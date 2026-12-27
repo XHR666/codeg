@@ -65,6 +65,43 @@ function ToastOcclusion() {
   return null
 }
 
+const DEFAULT_TOAST_DURATION_MS = 5000
+
+/**
+ * Syncs each mounted Sonner toast's auto-dismiss duration into a CSS custom
+ * property (`--toast-duration`) so the bottom countdown bar shrinks at the
+ * exact speed of that toast's timer (and hides for persistent/loading toasts).
+ */
+function ToastProgressSync() {
+  const { toasts } = useSonner()
+
+  useEffect(() => {
+    if (typeof document === "undefined") return
+    const nodes = document.querySelectorAll<HTMLElement>("[data-sonner-toast]")
+    const byIndex = toasts
+    nodes.forEach((node) => {
+      const idxAttr = node.getAttribute("data-index")
+      const idx = idxAttr !== null ? Number(idxAttr) : -1
+      const item = idx >= 0 && idx < byIndex.length ? byIndex[idx] : undefined
+      const type = item?.type ?? node.getAttribute("data-type") ?? "default"
+      const duration = item?.duration ?? DEFAULT_TOAST_DURATION_MS
+      const isPersistent =
+        !Number.isFinite(duration) ||
+        duration <= 0 ||
+        type === "loading"
+      if (isPersistent) {
+        node.setAttribute("data-no-progress", "true")
+        node.style.removeProperty("--toast-duration")
+      } else {
+        node.removeAttribute("data-no-progress")
+        node.style.setProperty("--toast-duration", `${Math.round(duration)}ms`)
+      }
+    })
+  }, [toasts])
+
+  return null
+}
+
 export function AppToaster(props: ToasterProps) {
   const { resolvedTheme } = useTheme()
   const theme = props.theme ?? (resolvedTheme === "dark" ? "dark" : "light")
@@ -79,10 +116,29 @@ export function AppToaster(props: ToasterProps) {
   // stacking context, above every overlay, wherever it is mounted from.
   return createPortal(
     <>
-      <Toaster {...props} theme={theme} />
+      <Toaster
+        closeButton
+        duration={DEFAULT_TOAST_DURATION_MS}
+        {...props}
+        theme={theme}
+        toastOptions={{
+          duration: DEFAULT_TOAST_DURATION_MS,
+          ...props.toastOptions,
+          classNames: {
+            ...props.toastOptions?.classNames,
+            toast: [
+              "codeg-progress-toast",
+              props.toastOptions?.classNames?.toast,
+            ]
+              .filter(Boolean)
+              .join(" "),
+          },
+        }}
+      />
       {/* Its own component so the toast list it watches re-renders nothing
           but itself. */}
       <ToastOcclusion />
+      <ToastProgressSync />
     </>,
     document.body
   )

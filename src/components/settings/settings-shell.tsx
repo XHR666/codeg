@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useState, type ReactNode } from "react"
-import { Menu } from "lucide-react"
+import { Menu, PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import { useTranslations } from "next-intl"
 import { usePathname } from "next/navigation"
 import { useRouter } from "next/navigation"
@@ -15,6 +15,18 @@ import { Drawer, DrawerContent, DrawerTitle } from "@/components/ui/drawer"
 import { desktopSettingsNav, showsRemoteAccessNav } from "./settings-catalog"
 
 export { showsRemoteAccessNav }
+
+const DESKTOP_SETTINGS_SIDEBAR_KEY = "codeg:settings-sidebar-open"
+
+function readDesktopNavOpen(): boolean {
+  if (typeof window === "undefined") return true
+  try {
+    // Default pinned OPEN unless the user explicitly collapsed it ("0")
+    return window.localStorage.getItem(DESKTOP_SETTINGS_SIDEBAR_KEY) !== "0"
+  } catch {
+    return true
+  }
+}
 
 interface SettingsShellProps {
   children: ReactNode
@@ -40,6 +52,19 @@ export function SettingsShell({ children }: SettingsShellProps) {
   const normalizedPathname = normalizePath(pathname)
   const isMobile = useIsMobile()
   const [navOpen, setNavOpen] = useState(false)
+  const [desktopNavOpen, setDesktopNavOpen] = useState<boolean>(readDesktopNavOpen)
+
+  const toggleDesktopNav = useCallback(() => {
+    setDesktopNavOpen((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(DESKTOP_SETTINGS_SIDEBAR_KEY, next ? "1" : "0")
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }, [])
 
   useEffect(() => {
     document.title = `${t("title")} - codeg`
@@ -128,7 +153,24 @@ export function SettingsShell({ children }: SettingsShellProps) {
                 <Menu className="h-4 w-4" />
               </Button>
             </div>
-          ) : undefined
+          ) : (
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                onClick={toggleDesktopNav}
+                aria-label={desktopNavOpen ? "Collapse sidebar" : "Expand sidebar"}
+                aria-expanded={desktopNavOpen}
+              >
+                {desktopNavOpen ? (
+                  <PanelLeftClose className="h-4 w-4" />
+                ) : (
+                  <PanelLeftOpen className="h-4 w-4" />
+                )}
+              </Button>
+            </div>
+          )
         }
         center={
           <div className="text-sm font-bold tracking-tight">{t("title")}</div>
@@ -136,10 +178,18 @@ export function SettingsShell({ children }: SettingsShellProps) {
       />
 
       <div className="flex-1 min-h-0 flex">
-        {/* Desktop sidebar */}
+        {/* Desktop sidebar: pinned OPEN by default unless manually collapsed */}
         {!isMobile && (
-          <aside className="flex min-h-0 w-56 shrink-0 flex-col border-e px-2 py-3">
-            {navContent}
+          <aside
+            data-state={desktopNavOpen ? "open" : "closed"}
+            className={cn(
+              "flex min-h-0 shrink-0 flex-col overflow-hidden transition-[width,opacity,padding,border-color] duration-220 ease-[cubic-bezier(0.22,1,0.36,1)]",
+              desktopNavOpen
+                ? "w-56 border-e px-2 py-3 opacity-100"
+                : "w-0 border-e-0 px-0 py-3 opacity-0 pointer-events-none"
+            )}
+          >
+            <div className="flex min-h-0 w-52 flex-1 flex-col">{navContent}</div>
           </aside>
         )}
 

@@ -61,6 +61,8 @@ function makeCtx(overrides: Partial<UpdateContextValue>): UpdateContextValue {
     rollbackAvailable: false,
     selfUpdateBlocker: null,
     canInstallInPlace: true,
+    privateRepo: null,
+    upstream: null,
     dismissedVersion: null,
     announcement: null,
     checkNow: vi.fn(async () => {}),

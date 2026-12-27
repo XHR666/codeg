@@ -104,6 +104,7 @@ pub const SHELL_UPLOAD_ROUTES: &[&str] = &[
     "/api/upload_attachment",
     "/api/upload_workspace_file",
     "/api/backup_upload",
+    "/api/wallpaper_upload",
 ];
 
 /// The detail of the 403, for clients that want to tell it apart.

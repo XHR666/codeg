@@ -1,6 +1,6 @@
 "use client"
 
-import { Gauge, RefreshCw, SlidersHorizontal } from "lucide-react"
+import { Eye, EyeOff, Gauge, RefreshCw, SlidersHorizontal } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
 import { useEffect, useMemo, useState } from "react"
 
@@ -15,7 +15,10 @@ import { useNow } from "@/lib/usage-limits/use-now"
 import { useUsageViewPrefs } from "@/lib/usage-limits/view-prefs"
 import { useUsageLimitsStore } from "@/stores/usage-limits-store"
 import { useNotApplicableText } from "./not-applicable"
-import { UsageLimitCard } from "./usage-limit-card"
+import {
+  isUnsupportedConsoleReport,
+  UsageLimitCard,
+} from "./usage-limit-card"
 import { UsageLimitsSettingsDialog } from "./usage-limits-settings-dialog"
 import { useUsageLimitsRefresh } from "./usage-refresh"
 
@@ -37,6 +40,29 @@ export function UsageLimitsPanel() {
   const { agents } = useAcpAgents()
   const notApplicableText = useNotApplicableText()
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [hideUnsupported, setHideUnsupported] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false
+    try {
+      return (
+        window.localStorage.getItem("codeg:usage-limits:hide-unsupported") ===
+        "1"
+      )
+    } catch {
+      return false
+    }
+  })
+  const toggleHideUnsupported = () => {
+    setHideUnsupported((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem(
+          "codeg:usage-limits:hide-unsupported",
+          next ? "1" : "0"
+        )
+      } catch {}
+      return next
+    })
+  }
   const now = useNow(30_000)
 
   useEffect(() => watch(), [watch])
@@ -55,7 +81,19 @@ export function UsageLimitsPanel() {
     () => (snapshot ? sortReports(snapshot.reports) : []),
     [snapshot]
   )
+  const paygNoBalanceReports = useMemo(
+    () => reports.filter((r) => isUnsupportedConsoleReport(r)),
+    [reports]
+  )
+  const visibleReports = useMemo(
+    () =>
+      hideUnsupported
+        ? reports.filter((r) => !isUnsupportedConsoleReport(r))
+        : reports,
+    [reports, hideUnsupported]
+  )
   const without = rows.filter((row) => row.status.kind !== "report")
+  const unsupportedTotal = without.length + paygNoBalanceReports.length
   const updates = reports
     .map((r) => r.live_at ?? r.succeeded_at)
     .filter((at): at is string => at !== null)
@@ -82,6 +120,27 @@ export function UsageLimitsPanel() {
           ]}
         />
         <div className="ms-auto flex flex-wrap items-center justify-end gap-2">
+          {unsupportedTotal > 0 ? (
+            <Button
+              type="button"
+              variant="ghost"
+              className="h-8 rounded-4xl bg-muted/60 px-3 text-[0.8125rem] text-muted-foreground hover:bg-muted hover:text-foreground"
+              onClick={toggleHideUnsupported}
+            >
+              {hideUnsupported ? (
+                <Eye className="size-3.5" />
+              ) : (
+                <EyeOff className="size-3.5" />
+              )}
+              {hideUnsupported
+                ? locale.startsWith("zh")
+                  ? `显示不支持额度 (${unsupportedTotal})`
+                  : `Show unsupported (${unsupportedTotal})`
+                : locale.startsWith("zh")
+                  ? `隐藏不支持额度 (${unsupportedTotal})`
+                  : `Hide unsupported (${unsupportedTotal})`}
+            </Button>
+          ) : null}
           {lastUpdate ? (
             <span className="text-xs text-muted-foreground">
               {t("updatedAgo", { ago: timeAgo(lastUpdate, now, locale) })}
@@ -141,7 +200,7 @@ export function UsageLimitsPanel() {
             <EmptyState title={t("noneTitle")} hint={t("noneHint")} />
           ) : (
             <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-              {reports.map((report) => (
+              {visibleReports.map((report) => (
                 <UsageLimitCard
                   key={report.id}
                   report={report}
@@ -154,7 +213,9 @@ export function UsageLimitsPanel() {
             </div>
           )}
 
-          {snapshot.settings.enabled && without.length > 0 ? (
+          {snapshot.settings.enabled &&
+          without.length > 0 &&
+          !hideUnsupported ? (
             <NotApplicableList rows={without} describe={notApplicableText} />
           ) : null}
         </div>

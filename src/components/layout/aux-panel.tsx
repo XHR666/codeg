@@ -196,6 +196,8 @@ interface AuxPanelProps {
   /** A tab the user picked (one of the panel's own, or the extra tab's key):
    *  never the panel's own falling back from a tab it cannot show. */
   onTabPicked?: (key: string) => void
+  /** Keep rendered while a close animation (slide / drawer) is in flight. */
+  keepMounted?: boolean
 }
 
 export function AuxPanel({
@@ -203,6 +205,7 @@ export function AuxPanel({
   extraTab,
   renderHeader,
   onTabPicked,
+  keepMounted = false,
 }: AuxPanelProps = {}) {
   const t = useTranslations("Folder.auxPanel.tabs")
   const tDetails = useTranslations("Folder.sessionDetails")
@@ -388,7 +391,7 @@ export function AuxPanel({
   const rowScrolls =
     shownTabs.length + (extraTab && isMobile ? 1 : 0) > AUX_PANEL_TAB_COUNT
 
-  if (!isOpen) return null
+  if (!isOpen && !keepMounted) return null
 
   const panels = (
     <>

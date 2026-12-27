@@ -387,7 +387,7 @@ pub async fn perform_update(
     preflight_writable(&targets)?;
     discard_aside_files(&targets);
 
-    let manifest = version::fetch_latest_manifest().await?;
+    let (manifest, release, token) = version::fetch_latest_manifest_for_channel().await?;
     let new_version = version::trim_v_prefix(&manifest.version).to_string();
 
     // Refuse a non-newer target before touching the network or disk. A stale
@@ -402,14 +402,27 @@ pub async fn perform_update(
         ));
     }
 
-    let (bundle_root, _cleanup) = fetch_bundle(
-        version::RELEASE_DOWNLOAD_BASE,
-        asset,
-        &manifest.version,
-        &data_dir.join(format!(".codeg-update-{}", std::process::id())),
-        on_progress,
-    )
-    .await?;
+    let staging_dir = data_dir.join(format!(".codeg-update-{}", std::process::id()));
+    let (bundle_root, _cleanup) = if let Some(rel) = release.as_ref() {
+        fetch_private_release_bundle(
+            rel,
+            token.as_deref(),
+            asset,
+            &manifest.version,
+            &staging_dir,
+            on_progress,
+        )
+        .await?
+    } else {
+        fetch_bundle(
+            version::RELEASE_DOWNLOAD_BASE,
+            asset,
+            &manifest.version,
+            &staging_dir,
+            on_progress,
+        )
+        .await?
+    };
     let new_server = bundle_root.join(server_bin_filename());
     let new_mcp = bundle_root.join(mcp_bin_filename());
     let new_helper = bundle_root.join(crate::computer::local::helper_file_name());
@@ -503,6 +516,166 @@ pub(super) async fn fetch_bundle(
 
     extract_archive(&archive, staging, ext)?;
     Ok((find_bundle_root(staging, asset)?, cleanup))
+}
+
+/// Download a bundle from a GitHub Release (supporting private repositories via
+/// authenticated GitHub API asset URLs) and verify integrity via either detached
+/// minisign `.sig` or `.sha256` checksum asset before extracting.
+async fn fetch_private_release_bundle(
+    release: &version::GitHubReleaseInfo,
+    token: Option<&str>,
+    asset: &str,
+    version: &str,
+    staging: &Path,
+    on_progress: &ProgressFn<'_>,
+) -> Result<(PathBuf, ScopedDir), AppCommandError> {
+    let ext = archive_ext();
+    let archive_name = format!("{asset}{ext}");
+    let sig_name = format!("{archive_name}.sig");
+    let sha_name = format!("{archive_name}.sha256");
+
+    let archive_asset = release
+        .assets
+        .iter()
+        .find(|a| a.name == archive_name)
+        .ok_or_else(|| {
+            AppCommandError::not_found(format!(
+                "Release {} does not contain asset {}",
+                release.tag_name, archive_name
+            ))
+        })?;
+
+    let archive = download_github_asset(&archive_asset.url, token, on_progress).await?;
+
+    on_progress(UpdatePhase::Verifying, 0, None);
+    if let Some(sig_asset) = release.assets.iter().find(|a| a.name == sig_name) {
+        let sig_b64 = download_github_asset_text(&sig_asset.url, token).await?;
+        verify::verify_release_signature(&archive, &sig_b64, version).map_err(|e| {
+            AppCommandError::new(
+                crate::app_error::AppErrorCode::TaskExecutionFailed,
+                "Update signature verification failed",
+            )
+            .with_detail(e)
+        })?;
+    } else if let Some(sha_asset) = release.assets.iter().find(|a| a.name == sha_name) {
+        let sha_text = download_github_asset_text(&sha_asset.url, token).await?;
+        verify_sha256_checksum(&archive, &sha_text)?;
+    } else {
+        return Err(AppCommandError::new(
+            crate::app_error::AppErrorCode::TaskExecutionFailed,
+            "Release is missing both .sig and .sha256 verification assets",
+        ));
+    }
+
+    on_progress(UpdatePhase::Extracting, 0, None);
+    let _ = std::fs::remove_dir_all(staging);
+    std::fs::create_dir_all(staging).map_err(AppCommandError::io)?;
+    let cleanup = ScopedDir(staging.to_path_buf());
+
+    extract_archive(&archive, staging, ext)?;
+    Ok((find_bundle_root(staging, asset)?, cleanup))
+}
+
+fn verify_sha256_checksum(archive: &[u8], sha256_text: &str) -> Result<(), AppCommandError> {
+    use sha2::{Digest, Sha256};
+
+    let expected = sha256_text
+        .split_whitespace()
+        .next()
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(AppCommandError::new(
+            crate::app_error::AppErrorCode::TaskExecutionFailed,
+            "Invalid .sha256 checksum file format",
+        ));
+    }
+    let actual = format!("{:x}", Sha256::digest(archive));
+    if !codeg_relay_proto::ct_eq(actual.as_bytes(), expected.as_bytes()) {
+        return Err(AppCommandError::new(
+            crate::app_error::AppErrorCode::TaskExecutionFailed,
+            "Update SHA-256 checksum mismatch",
+        )
+        .with_detail(format!("expected {expected}, got {actual}")));
+    }
+    Ok(())
+}
+
+async fn download_github_asset(
+    api_url: &str,
+    token: Option<&str>,
+    on_progress: &ProgressFn<'_>,
+) -> Result<Vec<u8>, AppCommandError> {
+    let client = version::download_client()?;
+    let mut req = client
+        .get(api_url)
+        .header("Accept", "application/octet-stream");
+    if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
+        req = req.header("Authorization", format!("Bearer {}", tok.trim()));
+    }
+    let response = req.send().await.map_err(|e| {
+        AppCommandError::network("Failed to download update package").with_detail(e.to_string())
+    })?;
+    if !response.status().is_success() {
+        return Err(AppCommandError::network(format!(
+            "Update package download returned status {}",
+            response.status()
+        )));
+    }
+    let total = response.content_length();
+    if let Some(t) = total {
+        if t > MAX_ARCHIVE_BYTES {
+            return Err(AppCommandError::invalid_input(format!(
+                "Update package is unexpectedly large ({t} bytes)"
+            )));
+        }
+    }
+    let mut downloaded: u64 = 0;
+    let mut buf: Vec<u8> = Vec::with_capacity(total.unwrap_or(0).min(MAX_ARCHIVE_BYTES) as usize);
+    let mut stream = response.bytes_stream();
+    on_progress(UpdatePhase::Downloading, 0, total);
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|e| {
+            AppCommandError::network("Update download interrupted").with_detail(e.to_string())
+        })?;
+        downloaded += chunk.len() as u64;
+        if downloaded > MAX_ARCHIVE_BYTES {
+            return Err(AppCommandError::invalid_input(
+                "Update package exceeded the maximum allowed size",
+            ));
+        }
+        buf.extend_from_slice(&chunk);
+        on_progress(UpdatePhase::Downloading, downloaded, total);
+    }
+    Ok(buf)
+}
+
+async fn download_github_asset_text(
+    api_url: &str,
+    token: Option<&str>,
+) -> Result<String, AppCommandError> {
+    let client = version::download_client()?;
+    let mut req = client
+        .get(api_url)
+        .header("Accept", "application/octet-stream");
+    if let Some(tok) = token.filter(|t| !t.trim().is_empty()) {
+        req = req.header("Authorization", format!("Bearer {}", tok.trim()));
+    }
+    let response = req.send().await.map_err(|e| {
+        AppCommandError::network("Failed to download update verification file")
+            .with_detail(e.to_string())
+    })?;
+    if !response.status().is_success() {
+        return Err(AppCommandError::network(format!(
+            "Update verification file returned status {}",
+            response.status()
+        )));
+    }
+    response.text().await.map_err(|e| {
+        AppCommandError::network("Failed to read update verification file")
+            .with_detail(e.to_string())
+    })
 }
 
 /// Restore the previous bundle from the `.bak` artifacts kept by

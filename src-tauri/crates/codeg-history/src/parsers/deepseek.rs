@@ -225,6 +225,20 @@ impl DeepSeekParser {
     }
 
     fn build_summary(&self, session_dir: &Path, session_id: &str) -> Option<ConversationSummary> {
+        let (log_path, encoding) = resolve_generation_log_path(session_dir)?;
+        super::summary_cache::get_or_parse(AgentType::DeepSeek, &log_path, || {
+            Ok(parse_session_summary_fast(
+                session_dir,
+                &log_path,
+                encoding,
+                session_id,
+            ))
+        })
+        .ok()
+        .flatten()
+    }
+
+    fn build_summary_full(session_dir: &Path, session_id: &str) -> Option<ConversationSummary> {
         // No attachment root: a summary renders no blocks, so inlining image
         // bytes here would read (and base64) every attachment in every listed
         // session for a payload nobody looks at.
@@ -573,6 +587,268 @@ fn parse_session_log(session_dir: &Path, attachments: Option<&Path>) -> Option<S
         &read_session_log_text(session_dir)?,
         attachments,
     ))
+}
+
+/// Minimal zero-allocation envelope used by `parse_session_summary_fast` so
+/// large `tool/result`, chunk, and control lines are classified without
+/// building a `serde_json::Value` DOM tree for their `data` payloads.
+#[derive(serde::Deserialize)]
+struct FastSummaryEnvelope<'a> {
+    #[serde(rename = "type", borrow, default)]
+    kind: std::borrow::Cow<'a, str>,
+    #[serde(default)]
+    time: Option<i64>,
+    #[serde(rename = "surfaceOp", default)]
+    surface_op: Option<serde::de::IgnoredAny>,
+}
+
+/// Streaming, low-allocation summary parser for DeepSeek session logs.
+///
+/// Key wins over `parse_session_log`:
+/// 1. Reads line-by-line from a streaming zstd decoder (never materializes the
+///    entire decompressed transcript in RAM).
+/// 2. Immediately bails out on the `session` header when `delegationDepth > 0`
+///    (sub-agent sessions are never listed, avoiding decompressing huge logs).
+/// 3. Classifies every line with a zero-allocation `serde::Deserialize`
+///    envelope (`IgnoredAny` skips multi-hundred-KB `tool/result` payloads
+///    regardless of JSON key order).
+/// 4. Falls back to `DeepSeekParser::build_summary_full` if the log contains
+///    any rewind tombstone (`surfaceOp`), preserving 100% parity with rewind rules.
+fn parse_session_summary_fast(
+    session_dir: &Path,
+    log_path: &Path,
+    encoding: LogEncoding,
+    session_id: &str,
+) -> Option<ConversationSummary> {
+    use std::io::{BufRead, BufReader};
+
+    let file = fs::File::open(log_path).ok()?;
+    let mut reader: Box<dyn BufRead> = match encoding {
+        LogEncoding::Zstd => {
+            let dec = zstd::stream::read::Decoder::new(file).ok()?;
+            Box::new(BufReader::with_capacity(64 * 1024, dec))
+        }
+        LogEncoding::Raw => Box::new(BufReader::with_capacity(64 * 1024, file)),
+    };
+
+    let mut cwd: Option<String> = None;
+    let mut created_at: Option<DateTime<Utc>> = None;
+    let mut title: Option<String> = None;
+    let mut first_user_text: Option<String> = None;
+    let mut model: Option<String> = None;
+    let mut first_ts: Option<DateTime<Utc>> = None;
+    let mut last_ts: Option<DateTime<Utc>> = None;
+    let mut message_count: u32 = 0;
+    let mut content_events: u32 = 0;
+
+    let mut raw_buf = Vec::with_capacity(8192);
+    loop {
+        raw_buf.clear();
+        let read = match reader.read_until(b'\n', &mut raw_buf) {
+            Ok(0) => break,
+            Ok(n) => n,
+            // Partial zstd frame at EOF while streaming: keep decoded prefix.
+            Err(_) => {
+                if raw_buf.is_empty() {
+                    break;
+                }
+                raw_buf.len()
+            }
+        };
+        if read == 0 {
+            break;
+        }
+        let line_cow = String::from_utf8_lossy(&raw_buf);
+        let line = line_cow.trim();
+        if line.is_empty() {
+            continue;
+        }
+
+        let Ok(env) = serde_json::from_str::<FastSummaryEnvelope>(line) else {
+            continue;
+        };
+
+        if env.surface_op.is_some() {
+            return DeepSeekParser::build_summary_full(session_dir, session_id);
+        }
+
+        let event_type = env.kind.as_ref();
+        if matches!(
+            event_type,
+            "assistant/chunk" | "tool-call-chunks" | "reasoning-chunks" | "text-chunks"
+        ) {
+            continue;
+        }
+
+        if let Some(ts) = env.time.and_then(DateTime::from_timestamp_millis) {
+            first_ts.get_or_insert(ts);
+            last_ts = Some(ts);
+        }
+
+        match event_type {
+            "session" => {
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                if value
+                    .get("delegationDepth")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0)
+                    > 0
+                {
+                    return None;
+                }
+                cwd = value
+                    .get("cwd")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(String::from);
+                created_at = value
+                    .get("createdAt")
+                    .and_then(Value::as_i64)
+                    .and_then(DateTime::from_timestamp_millis);
+            }
+            "request/header" => {
+                if let Ok(value) = serde_json::from_str::<Value>(line) {
+                    if let Some(m) = value
+                        .pointer("/data/header/config/model")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        model = Some(m.to_string());
+                    }
+                }
+            }
+            "session/title" => {
+                if let Ok(value) = serde_json::from_str::<Value>(line) {
+                    if let Some(t) = value
+                        .pointer("/data/title")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        title = Some(t.to_string());
+                    }
+                }
+            }
+            "user/message" => {
+                if !line.contains("\"user\"") {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let Some(data) = value.get("data") else {
+                    continue;
+                };
+                let kind = data
+                    .pointer("/source/kind")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if kind != "user" {
+                    continue;
+                }
+                let text = collect_text_parts(data.get("content"));
+                let has_image = data
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .is_some_and(|items| {
+                        items
+                            .iter()
+                            .any(|i| i.get("type").and_then(Value::as_str) == Some("image"))
+                    });
+                if text.trim().is_empty() && !has_image {
+                    continue;
+                }
+                if first_user_text.is_none() && !text.trim().is_empty() {
+                    first_user_text = Some(title_from_user_text(text.trim()));
+                }
+                content_events += 1;
+                message_count += 1;
+            }
+            "assistant/message" => {
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                let Some(data) = value.get("data") else {
+                    continue;
+                };
+                let message = data.get("message");
+                if model.is_none() {
+                    model = message
+                        .and_then(|m| m.pointer("/source/model"))
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from);
+                }
+                let Some(blocks) = message
+                    .and_then(|m| m.get("content"))
+                    .and_then(Value::as_array)
+                else {
+                    continue;
+                };
+                let mut counted_text = false;
+                for block in blocks {
+                    match block.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "text" => {
+                            let text = block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if !text.trim().is_empty() {
+                                if !counted_text {
+                                    message_count += 1;
+                                    counted_text = true;
+                                }
+                                content_events += 1;
+                            }
+                        }
+                        "reasoning" => {
+                            let text = block
+                                .get("text")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default();
+                            if !text.trim().is_empty() {
+                                content_events += 1;
+                            }
+                        }
+                        "tool-call" | "image" => {
+                            content_events += 1;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            "tool/result" => {
+                content_events += 1;
+            }
+            _ => {}
+        }
+    }
+
+    if content_events == 0 {
+        return None;
+    }
+    let started_at = created_at.or(first_ts)?;
+
+    Some(ConversationSummary {
+        id: session_id.to_string(),
+        agent_type: AgentType::DeepSeek,
+        folder_name: cwd.as_deref().map(folder_name_from_path),
+        folder_path: cwd,
+        title: title.or(first_user_text),
+        started_at,
+        ended_at: last_ts,
+        message_count,
+        model,
+        git_branch: None,
+        parent_id: None,
+        parent_tool_use_id: None,
+        delegation_call_id: None,
+    })
 }
 
 /// Byte ceiling for inlining one attachment into a history turn.
