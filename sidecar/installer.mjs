@@ -20,7 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFile } from "node:child_process";
 
 const MAX_LOG_LINES_MEMORY = 240;
 const MAX_STORED_JOBS = 24;
@@ -50,11 +50,15 @@ function detectSimulatedEnv() {
 
 function buildSearchPath() {
   const home = os.homedir();
+  const nodeDir = path.dirname(process.execPath);
   const extra = [
+    nodeDir,
+    "/opt/node/bin",
     path.join(home, ".local", "bin"),
     path.join(home, ".opencode", "bin"),
     path.join(home, ".npm-global", "bin"),
     path.join(home, ".cargo", "bin"),
+    path.join(home, ".qoder", "entry"),
     path.join(home, "bin"),
     "/usr/local/bin",
     "/usr/bin",
@@ -92,20 +96,53 @@ function findExecutable(names, searchPath) {
   return null;
 }
 
-function probeVersion(binPath, args = ["--version"], envExtra = {}) {
-  if (!binPath) return null;
-  try {
-    const out = execFileSync(binPath, args, {
-      encoding: "utf8",
-      timeout: 3000,
-      env: { ...process.env, PATH: buildSearchPath(), ...envExtra },
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
-    const firstLine = out.split(/\r?\n/).find((l) => l.trim().length > 0) || "";
-    return firstLine.slice(0, 64) || null;
-  } catch {
-    return null;
+const VERSION_PROBE_CACHE_TTL_MS = 60_000;
+const versionProbeCache = new Map(); // binPath -> { version, at }
+
+function probeVersionAsync(binPath, args = ["--version"], envExtra = {}) {
+  if (!binPath) return Promise.resolve(null);
+  const cached = versionProbeCache.get(binPath);
+  if (cached && Date.now() - cached.at < VERSION_PROBE_CACHE_TTL_MS) {
+    return Promise.resolve(cached.version);
   }
+  return new Promise((resolve) => {
+    execFile(
+      binPath,
+      args,
+      {
+        encoding: "utf8",
+        timeout: 2500,
+        env: { ...process.env, PATH: buildSearchPath(), ...envExtra },
+      },
+      (err, stdout) => {
+        if (err) {
+          versionProbeCache.set(binPath, { version: null, at: Date.now() });
+          resolve(null);
+          return;
+        }
+        const firstLine =
+          String(stdout || "")
+            .split(/\r?\n/)
+            .find((l) => l.trim().length > 0) || "";
+        const version = firstLine.trim().slice(0, 64) || null;
+        versionProbeCache.set(binPath, { version, at: Date.now() });
+        resolve(version);
+      }
+    );
+  });
+}
+
+async function mapWithConcurrency(items, limit, fn) {
+  const out = new Array(items.length);
+  let nextIdx = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (nextIdx < items.length) {
+      const idx = nextIdx++;
+      out[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
 }
 
 export function buildDefaultCustomAgentPresets() {
@@ -602,6 +639,251 @@ set -euo pipefail
 echo "[installer] Google Antigravity is natively integrated in Codeg (no separate ACP adapter required)."
 `,
   },
+  {
+    id: "cline",
+    name: "Cline",
+    region: "global",
+    featured: false,
+    acpAgentType: "cline",
+    cliLabel: "cline (npm)",
+    acpLabel: "内置 cline --acp",
+    acpBuiltin: true,
+    officialUrl: "https://github.com/cline/cline",
+    cliBins: ["cline"],
+    acpBins: ["cline"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing cline via npm..."
+npm install -g cline@latest
+command -v cline && cline --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+if ! command -v cline >/dev/null 2>&1; then
+  npm install -g cline@latest
+fi
+echo "[installer] Cline uses built-in 'cline --acp'."
+cline --version || true
+`,
+  },
+  {
+    id: "hermes",
+    name: "Hermes Agent",
+    region: "global",
+    featured: false,
+    acpAgentType: "hermes",
+    cliLabel: "hermes-agent (npm)",
+    acpLabel: "内置 hermes acp",
+    acpBuiltin: true,
+    officialUrl: "https://github.com/NousResearch/hermes-agent",
+    cliBins: ["hermes"],
+    acpBins: ["hermes"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing hermes-agent via npm..."
+npm install -g hermes-agent@latest
+command -v hermes && hermes --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+if ! command -v hermes >/dev/null 2>&1; then
+  npm install -g hermes-agent@latest
+fi
+echo "[installer] Hermes Agent uses built-in 'hermes acp'."
+hermes --version || true
+`,
+  },
+  {
+    id: "open_claw",
+    name: "OpenClaw",
+    region: "global",
+    featured: false,
+    acpAgentType: "open_claw",
+    cliLabel: "openclaw (npm, Node >=24.16)",
+    acpLabel: "内置 openclaw acp",
+    acpBuiltin: true,
+    officialUrl: "https://github.com/openclaw/openclaw",
+    cliBins: ["openclaw"],
+    acpBins: ["openclaw"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing openclaw via npm..."
+npm install -g openclaw@latest
+command -v openclaw && openclaw --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+if ! command -v openclaw >/dev/null 2>&1; then
+  npm install -g openclaw@latest
+fi
+echo "[installer] OpenClaw uses built-in 'openclaw acp'."
+openclaw --version || true
+`,
+  },
+  {
+    id: "kimi_code",
+    name: "Kimi Code",
+    region: "cn",
+    featured: false,
+    acpAgentType: "kimi_code",
+    cliLabel: "@moonshot-ai/kimi-code",
+    acpLabel: "内置 kimi acp",
+    acpBuiltin: true,
+    officialUrl: "https://www.npmjs.com/package/@moonshot-ai/kimi-code",
+    cliBins: ["kimi"],
+    acpBins: ["kimi"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing @moonshot-ai/kimi-code via npm..."
+npm install -g @moonshot-ai/kimi-code@latest
+command -v kimi && kimi --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+if ! command -v kimi >/dev/null 2>&1; then
+  npm install -g @moonshot-ai/kimi-code@latest
+fi
+echo "[installer] Kimi Code uses built-in 'kimi acp'."
+kimi --version || true
+`,
+  },
+  {
+    id: "pi",
+    name: "Pi",
+    region: "global",
+    featured: false,
+    acpAgentType: "pi",
+    cliLabel: "@earendil-works/pi-coding-agent",
+    acpLabel: "pi-acp",
+    acpBuiltin: false,
+    officialUrl: "https://www.npmjs.com/package/pi-acp",
+    cliBins: ["pi"],
+    acpBins: ["pi-acp"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing @earendil-works/pi-coding-agent via npm..."
+npm install -g @earendil-works/pi-coding-agent@latest
+command -v pi && pi --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+echo "[installer] Installing pi-acp via npm..."
+npm install -g pi-acp@latest
+command -v pi-acp || true
+`,
+  },
+  {
+    id: "grok",
+    name: "Grok",
+    region: "global",
+    featured: false,
+    acpAgentType: "grok",
+    cliLabel: "@xai-official/grok",
+    acpLabel: "内置 grok agent stdio",
+    acpBuiltin: true,
+    officialUrl: "https://www.npmjs.com/package/@xai-official/grok",
+    cliBins: ["grok"],
+    acpBins: ["grok"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing @xai-official/grok via npm..."
+npm install -g @xai-official/grok@latest
+command -v grok && grok --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+if ! command -v grok >/dev/null 2>&1; then
+  npm install -g @xai-official/grok@latest
+fi
+echo "[installer] Grok uses built-in 'grok agent stdio'."
+grok --version || true
+`,
+  },
+  {
+    id: "kiro",
+    name: "Kiro CLI",
+    region: "global",
+    featured: false,
+    acpAgentType: "kiro",
+    cliLabel: "kiro-cli Official Installer",
+    acpLabel: "内置 kiro-cli acp",
+    acpBuiltin: true,
+    officialUrl: "https://kiro.dev/cli/",
+    cliBins: ["kiro-cli"],
+    acpBins: ["kiro-cli"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing Kiro CLI from https://cli.kiro.dev/install ..."
+curl -fsSL https://cli.kiro.dev/install | bash
+kiro-cli --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+if ! command -v kiro-cli >/dev/null 2>&1; then
+  curl -fsSL https://cli.kiro.dev/install | bash
+fi
+echo "[installer] Kiro CLI uses built-in 'kiro-cli acp'."
+kiro-cli --version || true
+`,
+  },
+  {
+    id: "command_code",
+    name: "Command Code",
+    region: "global",
+    featured: false,
+    acpAgentType: "command_code",
+    cliLabel: "command-code (npm)",
+    acpLabel: "内置 command-code acp",
+    acpBuiltin: true,
+    officialUrl: "https://commandcode.ai/docs/acp",
+    cliBins: ["command-code"],
+    acpBins: ["command-code"],
+    cliScript: () => `
+set -euo pipefail
+echo "[installer] Installing command-code via npm..."
+npm install -g command-code@latest
+command -v command-code && command-code --version || true
+`,
+    acpScript: () => `
+set -euo pipefail
+if ! command -v command-code >/dev/null 2>&1; then
+  npm install -g command-code@latest
+fi
+echo "[installer] Command Code uses built-in 'command-code acp'."
+command-code --version || true
+`,
+  },
+  {
+    id: "minimax_code",
+    name: "MiniMax Code",
+    region: "cn",
+    featured: false,
+    acpAgentType: "minimax_code",
+    cliLabel: "mcode (MiniMax Code CLI)",
+    acpLabel: "内置 mcode acp",
+    acpBuiltin: true,
+    officialUrl: "https://github.com/MiniMax-AI/minimax-code#quick-start",
+    cliBins: ["mcode"],
+    acpBins: ["mcode"],
+    cliScript: () => `
+set -euo pipefail
+if command -v mcode >/dev/null 2>&1; then
+  echo "[installer] mcode is already installed: $(command -v mcode)"
+  mcode --version || true
+else
+  echo "[installer] Installing MiniMax Code CLI via official npm package if available..."
+  npm install -g @minimax-ai/minimax-code@latest || npm install -g minimax-code@latest || {
+    echo "[installer] Please install MiniMax Code CLI from https://github.com/MiniMax-AI/minimax-code#quick-start"
+    exit 1
+  }
+fi
+`,
+    acpScript: () => `
+set -euo pipefail
+echo "[installer] MiniMax Code uses built-in 'mcode acp' once mcode is installed."
+command -v mcode && mcode --version || true
+`,
+  },
 ];
 
 export function createInstallerManager({
@@ -710,10 +992,10 @@ export function createInstallerManager({
       // ignore if core is temporarily starting
     }
 
-    const items = AGENT_INSTALLER_CATALOG.map((entry) => {
+    const items = await mapWithConcurrency(AGENT_INSTALLER_CATALOG, 4, async (entry) => {
       const cliPath = findExecutable(entry.cliBins, searchPath);
       const acpPath = findExecutable(entry.acpBins, searchPath);
-      const cliVersion = cliPath ? probeVersion(cliPath) : null;
+      const cliVersion = cliPath ? await probeVersionAsync(cliPath) : null;
       const runningJob = jobs.find(
         (j) => j.agentId === entry.id && j.status === "running"
       );
@@ -805,7 +1087,9 @@ export function createInstallerManager({
     if (mode === "acp" || mode === "both") {
       parts.push(entry.acpScript(arch));
     }
-    const fullScript = parts.join("\n");
+    const searchPath = buildSearchPath();
+    const safePathExport = `export PATH=${JSON.stringify(searchPath)}\n`;
+    const fullScript = safePathExport + parts.join("\n");
 
     const id = `job_${Date.now().toString(36)}_${crypto.randomBytes(3).toString("hex")}`;
     const logFile = path.join(logsDir, `${id}.log`);
@@ -835,12 +1119,13 @@ export function createInstallerManager({
     const logStream = fs.createWriteStream(logFile, { flags: "a" });
     logStream.write(`${job.logs[0]}\n`);
 
-    const child = spawn("bash", ["-lc", fullScript], {
+    // Use non-login `bash -c` so Debian /etc/profile does not wipe /opt/node/bin or ~/.local/bin from PATH.
+    const child = spawn("bash", ["-c", fullScript], {
       detached: true,
       stdio: ["ignore", "pipe", "pipe"],
       env: {
         ...process.env,
-        PATH: buildSearchPath(),
+        PATH: searchPath,
         DEBIAN_FRONTEND: "noninteractive",
         CI: "true",
         npm_config_yes: "true",
@@ -947,9 +1232,10 @@ export function createInstallerManager({
   }
 
   function clearFinishedJobs() {
+    const before = jobs.length;
     jobs = jobs.filter((j) => j.status === "running");
     persistJobs();
-    return { ok: true, jobs };
+    return { ok: true, jobs, removedCount: before - jobs.length };
   }
 
   async function handleRequest(req, res, pathname) {
@@ -1026,5 +1312,6 @@ export function createInstallerManager({
     handleRequest,
     seedDefaultPresets,
     scheduleStartupSeed,
+    clearFinishedJobs,
   };
 }

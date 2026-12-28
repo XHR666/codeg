@@ -1893,29 +1893,14 @@ pub async fn wallpaper_thumb(
         .ok()
         .flatten();
         if let Some((img_path, mime)) = carved {
-            if let Ok(bytes) = tokio::fs::read(&img_path).await {
-                return Response::builder()
-                    .status(StatusCode::OK)
-                    .header(header::CONTENT_TYPE, mime)
-                    .header(header::CACHE_CONTROL, "private, max-age=86400")
-                    .body(Body::from(bytes))
-                    .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-            }
+            return serve_image_thumb(&img_path, &mime, &state.data_dir).await;
         }
     }
 
-    // 3. Direct image wallpaper
+    // 3. Direct image wallpaper (downscale oversized files >512 KiB into cached JPEG thumbs)
     if is_image_ext(&ext) {
-        if let Ok(bytes) = tokio::fs::read(&raw_path).await {
-            let mime = content_type_for_name(&raw_path.to_string_lossy());
-            return Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, mime)
-                .header(header::CACHE_CONTROL, "private, max-age=86400")
-                .body(Body::from(bytes))
-                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
-        }
-        return (StatusCode::NOT_FOUND, "Image not found").into_response();
+        let mime = content_type_for_name(&raw_path.to_string_lossy());
+        return serve_image_thumb(&raw_path, mime, &state.data_dir).await;
     }
 
     // 4. Video file: cached ffmpeg frame grab
@@ -1967,12 +1952,105 @@ pub async fn wallpaper_thumb(
     (StatusCode::NOT_FOUND, "Thumbnail not available").into_response()
 }
 
-async fn run_ffmpeg_thumb(src: &Path, dst: &Path, seek: &str) -> bool {
+static THUMB_SEMAPHORE: OnceLock<tokio::sync::Semaphore> = OnceLock::new();
+
+fn thumb_semaphore() -> &'static tokio::sync::Semaphore {
+    THUMB_SEMAPHORE.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
+const THUMB_DOWNSCALE_THRESHOLD_BYTES: u64 = 512 * 1024;
+
+/// Downscale oversized PNG/JPG/WebP scene previews or direct images (>512 KiB)
+/// into a compact 480px JPEG thumbnail cached under `.thumbs/`.
+async fn serve_image_thumb(
+    src_path: &Path,
+    fallback_mime: &str,
+    data_dir: &Path,
+) -> Response {
+    let Ok(meta) = tokio::fs::metadata(src_path).await else {
+        return (StatusCode::NOT_FOUND, "Image not found").into_response();
+    };
+    let should_resize = meta.len() > THUMB_DOWNSCALE_THRESHOLD_BYTES
+        && !fallback_mime.contains("gif")
+        && has_binary_in_path("ffmpeg");
+
+    if should_resize {
+        let canon = std::fs::canonicalize(src_path).unwrap_or_else(|_| src_path.to_path_buf());
+        let key_material = format!(
+            "img:{}:{}:{}",
+            canon.to_string_lossy(),
+            meta.len(),
+            modified_ms(&meta).unwrap_or(0)
+        );
+        let cache_dir = thumbs_cache_dir(data_dir);
+        let _ = tokio::fs::create_dir_all(&cache_dir).await;
+        let hash = sha256_hex(key_material.as_bytes());
+        let thumb_path = cache_dir.join(format!("img_{hash}.jpg"));
+        if !thumb_path.is_file() {
+            let tmp_path = cache_dir.join(format!("img_{hash}.tmp.jpg"));
+            if run_ffmpeg_image_thumb(&canon, &tmp_path).await && tmp_path.is_file() {
+                let _ = tokio::fs::rename(&tmp_path, &thumb_path).await;
+            } else {
+                let _ = tokio::fs::remove_file(&tmp_path).await;
+            }
+        }
+        if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+            return Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "image/jpeg")
+                .header(header::CACHE_CONTROL, "private, max-age=86400")
+                .body(Body::from(bytes))
+                .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+        }
+    }
+
+    if let Ok(bytes) = tokio::fs::read(src_path).await {
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, fallback_mime)
+            .header(header::CACHE_CONTROL, "private, max-age=86400")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+    (StatusCode::NOT_FOUND, "Image not found").into_response()
+}
+
+async fn run_ffmpeg_image_thumb(src: &Path, dst: &Path) -> bool {
+    let Ok(_permit) = thumb_semaphore().acquire().await else {
+        return false;
+    };
     let status = tokio::process::Command::new("ffmpeg")
         .arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")
         .arg("-y")
+        .arg("-threads")
+        .arg("1")
+        .arg("-i")
+        .arg(src)
+        .arg("-frames:v")
+        .arg("1")
+        .arg("-vf")
+        .arg("scale='min(480,iw)':-2")
+        .arg("-q:v")
+        .arg("5")
+        .arg(dst)
+        .status()
+        .await;
+    matches!(status, Ok(s) if s.success())
+}
+
+async fn run_ffmpeg_thumb(src: &Path, dst: &Path, seek: &str) -> bool {
+    let Ok(_permit) = thumb_semaphore().acquire().await else {
+        return false;
+    };
+    let status = tokio::process::Command::new("ffmpeg")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-y")
+        .arg("-threads")
+        .arg("1")
         .arg("-ss")
         .arg(seek)
         .arg("-i")
@@ -2607,6 +2685,18 @@ pub async fn wallpaper_transcode(
             Ok(()) if is_valid_mp4_file(&tmp_dest) => {
                 if tokio::fs::rename(&tmp_dest, &dest).await.is_ok() {
                     let bytes = tokio::fs::metadata(&dest).await.map(|m| m.len()).unwrap_or(0);
+                    let meta_path = out_dir.join(format!("{bg_file_name}.meta.json"));
+                    let src_label = src_file
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| bg_file_name.clone());
+                    let meta_json = serde_json::json!({
+                        "title": src_label,
+                        "sourcePath": src_file.to_string_lossy().to_string(),
+                        "bytes": bytes,
+                        "createdAt": chrono::Utc::now().to_rfc3339(),
+                    });
+                    let _ = tokio::fs::write(&meta_path, meta_json.to_string()).await;
                     let canon_dest = std::fs::canonicalize(&dest).unwrap_or_else(|_| dest.clone());
                     let out_dir_clone = out_dir.clone();
                     let prot = canon_dest.clone();
@@ -2930,16 +3020,156 @@ pub async fn wallpaper_cache_stats(
     }))
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WallpaperCacheEntry {
+    pub bucket: String,
+    pub file_name: String,
+    pub title: String,
+    pub source_path: Option<String>,
+    pub bytes: u64,
+    pub modified_ms: u64,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct WallpaperCacheClearParams {
+    pub bucket: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WallpaperCacheDeleteItemParams {
+    pub bucket: String,
+    pub file_name: String,
+}
+
+fn cache_dir_for_bucket(data_dir: &Path, bucket: &str) -> Option<PathBuf> {
+    match bucket {
+        "transcoded" => Some(transcoded_cache_dir(data_dir)),
+        "scene" => Some(scene_cache_dir(data_dir)),
+        "thumbs" => Some(thumbs_cache_dir(data_dir)),
+        _ => None,
+    }
+}
+
+fn is_safe_cache_file_name(name: &str) -> bool {
+    !name.is_empty()
+        && name != "."
+        && name != ".."
+        && !name.contains('/')
+        && !name.contains('\\')
+        && !name.contains("..")
+}
+
+fn list_bucket_entries(dir: &Path, bucket: &str) -> Vec<WallpaperCacheEntry> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut items = Vec::new();
+    for entry in rd.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let file_name = entry.file_name().to_string_lossy().to_string();
+        if file_name.ends_with(".meta.json") || file_name.starts_with(".tmp_") {
+            continue;
+        }
+        let sidecar = dir.join(format!("{file_name}.meta.json"));
+        let (title, source_path) = std::fs::read_to_string(&sidecar)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .map(|v| {
+                let t = v
+                    .get("title")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| file_name.clone());
+                let sp = v
+                    .get("sourcePath")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+                (t, sp)
+            })
+            .unwrap_or_else(|| (file_name.clone(), None));
+        items.push(WallpaperCacheEntry {
+            bucket: bucket.to_string(),
+            file_name,
+            title,
+            source_path,
+            bytes: meta.len(),
+            modified_ms: modified_ms(&meta).unwrap_or(0),
+        });
+    }
+    items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    items
+}
+
+pub async fn wallpaper_cache_list(
+    Extension(state): Extension<Arc<AppState>>,
+) -> Result<Json<Vec<WallpaperCacheEntry>>, AppCommandError> {
+    let data_dir = state.data_dir.clone();
+    let entries = tokio::task::spawn_blocking(move || {
+        let mut all = Vec::new();
+        all.extend(list_bucket_entries(&transcoded_cache_dir(&data_dir), "transcoded"));
+        all.extend(list_bucket_entries(&scene_cache_dir(&data_dir), "scene"));
+        all.extend(list_bucket_entries(&thumbs_cache_dir(&data_dir), "thumbs"));
+        all
+    })
+    .await
+    .map_err(|e| AppCommandError::task_execution_failed(e.to_string()))?;
+    Ok(Json(entries))
+}
+
+pub async fn wallpaper_cache_delete_item(
+    Extension(state): Extension<Arc<AppState>>,
+    Json(params): Json<WallpaperCacheDeleteItemParams>,
+) -> Result<Json<WallpaperCacheStats>, AppCommandError> {
+    let Some(dir) = cache_dir_for_bucket(&state.data_dir, params.bucket.trim()) else {
+        return Err(AppCommandError::invalid_input("Invalid cache bucket"));
+    };
+    let name = params.file_name.trim().to_string();
+    if !is_safe_cache_file_name(&name) {
+        return Err(AppCommandError::invalid_input("Invalid cache file name"));
+    }
+    let target = dir.join(&name);
+    let sidecar = dir.join(format!("{name}.meta.json"));
+    let _ = tokio::fs::remove_file(&target).await;
+    let _ = tokio::fs::remove_file(&sidecar).await;
+
+    if params.bucket.trim() == "transcoded" {
+        if let Ok(mut jobs) = transcode_jobs().lock() {
+            jobs.retain(|_, j| j.file_name.as_deref() != Some(name.as_str()));
+        }
+    }
+
+    wallpaper_cache_stats(Extension(state)).await
+}
+
 pub async fn wallpaper_cache_clear(
     Extension(state): Extension<Arc<AppState>>,
+    params: Option<Json<WallpaperCacheClearParams>>,
 ) -> Result<Json<WallpaperCacheStats>, AppCommandError> {
+    let bucket = params
+        .and_then(|Json(p)| p.bucket)
+        .unwrap_or_else(|| "all".to_string());
     let data_dir = state.data_dir.clone();
     tokio::task::spawn_blocking(move || {
-        for dir in [
-            transcoded_cache_dir(&data_dir),
-            scene_cache_dir(&data_dir),
-            thumbs_cache_dir(&data_dir),
-        ] {
+        let dirs: Vec<PathBuf> = match bucket.as_str() {
+            "transcoded" => vec![transcoded_cache_dir(&data_dir)],
+            "scene" => vec![scene_cache_dir(&data_dir)],
+            "thumbs" => vec![thumbs_cache_dir(&data_dir)],
+            _ => vec![
+                transcoded_cache_dir(&data_dir),
+                scene_cache_dir(&data_dir),
+                thumbs_cache_dir(&data_dir),
+            ],
+        };
+        for dir in dirs {
             if let Ok(rd) = std::fs::read_dir(&dir) {
                 for item in rd.flatten() {
                     let p = item.path();

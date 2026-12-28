@@ -155,6 +155,17 @@ function attachOverlayScrollbars(node: HTMLElement): (() => void) | null {
   }
 }
 
+function isSonnerOutsideEvent(event: Event): boolean {
+  const detailTarget = (
+    event as CustomEvent<{ originalEvent?: { target?: EventTarget | null } }>
+  ).detail?.originalEvent?.target
+  const t = detailTarget ?? event.target
+  return (
+    t instanceof Element &&
+    Boolean(t.closest("[data-sonner-toaster], [data-sonner-toast]"))
+  )
+}
+
 function DialogContent({
   className,
   children,
@@ -162,6 +173,7 @@ function DialogContent({
   showCloseButton = true,
   ref,
   onPointerDownOutside,
+  onInteractOutside,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   closeButtonClassName?: string
@@ -213,8 +225,19 @@ function DialogContent({
           data-slot="dialog-content"
           ref={contentRef}
           onPointerDownOutside={(event) => {
+            if (isSonnerOutsideEvent(event)) {
+              event.preventDefault()
+              return
+            }
             onPointerDownOutside?.(event)
             guardOutsidePress(event)
+          }}
+          onInteractOutside={(event) => {
+            if (isSonnerOutsideEvent(event)) {
+              event.preventDefault()
+              return
+            }
+            onInteractOutside?.(event)
           }}
           className={cn(
             "data-open:animate-in data-closed:animate-out data-closed:fade-out-0 data-open:fade-in-0 data-closed:zoom-out-95 data-open:zoom-in-95 bg-background ring-border pointer-events-auto relative grid grid-cols-[minmax(0,1fr)] max-h-[calc(100dvh-2rem)] w-full max-w-md gap-6 overflow-y-auto rounded-4xl p-6 shadow-2xl ring-1 duration-100 outline-none",

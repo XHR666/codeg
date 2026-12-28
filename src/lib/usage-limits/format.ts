@@ -137,14 +137,20 @@ export function formatMoney(
   currency: string,
   locale: string
 ): string {
+  const code = (currency || "").trim().toUpperCase()
   try {
-    return new Intl.NumberFormat(locale, {
+    const formatted = new Intl.NumberFormat(locale, {
       style: "currency",
-      currency,
+      currency: code || currency,
       maximumFractionDigits: 2,
     }).format(amount)
+    // In zh-CN, CNY renders as "¥5.17" (ambiguous with JPY). Always include ISO code when absent.
+    if (code && !formatted.toUpperCase().includes(code)) {
+      return `${formatted} ${code}`
+    }
+    return formatted
   } catch {
-    return `${amount.toFixed(2)} ${currency}`
+    return `${amount.toFixed(2)} ${code || currency}`
   }
 }
 

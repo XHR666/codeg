@@ -1553,7 +1553,7 @@
       "baseUrlPlaceholder": "https://codebuddy.your-company.com",
       "baseUrlHint": "保存为 CODEBUDDY_BASE_URL，指向你的私有端点。不设置网络环境。",
       "baseUrlInvalid": "请输入合法的 http(s) 地址。",
-      "loginHint": "没有 API Key？在终端运行 “codebuddy” 用腾讯云账号登录。"
+      "loginHint": "没有 API Key？国际版在终端运行 “codebuddy” 登录；国内版请运行 “codebuddy-cn” 登录（隔离目录 ~/.codebuddy-cn）。"
     },
     "minimaxCode": {
       "title": "MiniMax Code 设置",

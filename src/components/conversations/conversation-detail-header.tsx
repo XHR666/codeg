@@ -1,6 +1,7 @@
 "use client"
 
 import { memo, useCallback, useState } from "react"
+import { toast } from "sonner"
 import {
   ChevronRight,
   Circle,
@@ -9,6 +10,7 @@ import {
   Pencil,
   Pin,
   PinOff,
+  Sparkles,
   SquarePen,
   Trash2,
   Users,
@@ -24,6 +26,7 @@ import {
 import { formatConversationTitle } from "@/lib/conversation-title"
 import { ConversationHeaderFolderPicker } from "@/components/chat/conversation-context-bar"
 import { GroupChatStudioDialog } from "@/components/chat/group-chat-studio-dialog"
+import { GeminiWebHandoffDialog } from "@/components/chat/gemini-web-handoff-dialog"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
@@ -164,6 +167,7 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         null)
   )
   const [groupDialogOpen, setGroupDialogOpen] = useState(false)
+  const [geminiWebOpen, setGeminiWebOpen] = useState(false)
   const isMobile = useIsMobile()
   // The header row is the extension buttons' size container while
   // extensions are on (extensions plan §8.5).
@@ -325,6 +329,18 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         ) : null}
       </div>
       <div className="flex shrink-0 items-center gap-1">
+        {persisted ? (
+          <button
+            type="button"
+            onClick={() => setGeminiWebOpen(true)}
+            className="flex h-7 shrink-0 items-center gap-1 rounded-md border border-border/60 bg-muted/40 px-2 text-[11px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground"
+            title={isZh ? "Gemini 网页端协作（免反代）" : "Gemini Web Handoff"}
+            aria-label={isZh ? "Gemini 网页端协作" : "Gemini Web Handoff"}
+          >
+            <Sparkles className="h-3.5 w-3.5 text-primary" />
+            <span className="hidden md:inline">Gemini</span>
+          </button>
+        ) : null}
         {persisted ? (
           <button
             type="button"
@@ -497,6 +513,21 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
         />
       )}
 
+      {geminiWebOpen ? (
+        <GeminiWebHandoffDialog
+          open={geminiWebOpen}
+          onOpenChange={setGeminiWebOpen}
+          initialContext={displayTitle ? `主题：${displayTitle}\n` : ""}
+          onInsertBack={(reply) => {
+            void navigator.clipboard?.writeText(reply).catch(() => {})
+            toast.success(
+              isZh
+                ? "已复制到剪贴板，可直接粘贴到当前对话"
+                : "Copied Gemini reply to clipboard"
+            )
+          }}
+        />
+      ) : null}
       {groupDialogOpen && persisted ? (
         <GroupChatStudioDialog
           open={groupDialogOpen}

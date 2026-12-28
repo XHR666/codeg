@@ -6593,12 +6593,17 @@ body:has([data-pa-roster-menu][data-state="open"]) [data-pa-roster-hovercard] {
   }
 }
 
-[data-panel-slide-enter="left"] {
-  animation: codeg-slide-in-left 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+[data-panel-slide-enter="left"],
+[data-panel-slide-enter="right"] {
+  /* Slide smoothly via panel flex-basis + inner transform/opacity transition;
+     avoid starting from opacity:0 keyframe which caused a 1-frame flash. */
+  animation: none;
 }
 
-[data-panel-slide-enter="right"] {
-  animation: codeg-slide-in-right 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+/* Keep Sonner toasts physically clickable even when a modal Radix Dialog is open */
+[data-sonner-toaster],
+[data-sonner-toast] {
+  pointer-events: auto !important;
 }
 
 /* Keep Sonner's close button cleanly INSIDE the right edge (never protruding top-left) */

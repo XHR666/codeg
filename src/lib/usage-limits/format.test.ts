@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import type { UsageReport, UsageState } from "@/lib/types"
 import {
+  formatMoney,
   maskAccount,
   orderWindows,
   resetPhrase,
@@ -194,5 +195,17 @@ describe("readings", () => {
     expect(ordered.map((w) => w.id)).toEqual(["five_hour", "weekly"])
     expect(maskAccount("alice@example.com")).toBe("a•••@example.com")
     expect(maskAccount("Team")).toBe("Team")
+  })
+})
+
+describe("formatMoney", () => {
+  it("includes explicit ISO currency codes (CNY / USD) so ¥ is unambiguous", () => {
+    const cny = formatMoney(5.17, "CNY", "zh-CN")
+    expect(cny).toContain("5.17")
+    expect(cny).toContain("CNY")
+
+    const usd = formatMoney(10, "USD", "zh-CN")
+    expect(usd).toContain("10")
+    expect(usd).toContain("USD")
   })
 })

@@ -2754,6 +2754,14 @@ pub fn build_app_router(config: AppRouterConfig) -> Router {
             post(handlers::wallpaper::wallpaper_cache_stats),
         )
         .route(
+            "/wallpaper_cache_list",
+            post(handlers::wallpaper::wallpaper_cache_list),
+        )
+        .route(
+            "/wallpaper_cache_delete_item",
+            post(handlers::wallpaper::wallpaper_cache_delete_item),
+        )
+        .route(
             "/wallpaper_cache_clear",
             post(handlers::wallpaper::wallpaper_cache_clear),
         )

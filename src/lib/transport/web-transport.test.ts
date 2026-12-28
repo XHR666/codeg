@@ -277,7 +277,15 @@ describe("WebTransport connection state machine", () => {
   it("asks a quiet link for a sign of life, and makes a new one without any", async () => {
     const { t, ws } = connectReady()
     fetchMock.mockResolvedValue(ok200())
-    const pings = () => ws.sent.filter((f) => f.includes('"ping"')).length
+    const pings = () =>
+      ws.sent.filter((f) => {
+        try {
+          const parsed = JSON.parse(f) as { action?: string }
+          return parsed.action === "ping"
+        } catch {
+          return false
+        }
+      }).length
 
     // The heartbeat: answered, the link stays.
     await vi.advanceTimersByTimeAsync(20_000)

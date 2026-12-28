@@ -3,7 +3,7 @@ import { create } from "zustand"
 import { usageLimitsRefresh, usageLimitsSnapshot } from "@/lib/api"
 import { subscribe } from "@/lib/platform"
 import type { UnsubscribeFn } from "@/lib/transport/types"
-import type { UsageLimitsSnapshot } from "@/lib/types"
+import type { UsageLimitsSnapshot, UsageReport } from "@/lib/types"
 import { registerBackendScopedStoreReset } from "./backend-scoped-store-reset"
 
 export const USAGE_LIMITS_UPDATED_EVENT = "usage-limits://updated"
@@ -60,10 +60,75 @@ function askForDueReads() {
     .catch(() => {})
 }
 
+function isRawCursorSecretStoreFailure(report: UsageReport): boolean {
+  if (report.source !== "cursor" || report.state.kind !== "unavailable") {
+    return false
+  }
+  const prob = report.state.problem
+  return (
+    prob.kind === "failed" &&
+    typeof prob.message === "string" &&
+    prob.message.includes("system secret store")
+  )
+}
+
+/**
+ * Merges an incoming snapshot with the previous one so raw WS pushes from
+ * `codeg-server` (which bypass `codeg-plugins`) do NOT temporarily erase
+ * plugin-enriched `codebuddy:*` cards or overwrite live Cursor / BigModel PAYG
+ * reports with raw core errors.
+ */
+function mergeEnrichedSnapshot(
+  prev: UsageLimitsSnapshot | null,
+  next: UsageLimitsSnapshot
+): UsageLimitsSnapshot {
+  if (!prev || prev.generation !== next.generation) return next
+  const nextIds = new Set(next.reports.map((r) => r.id))
+  const prevById = new Map(prev.reports.map((r) => [r.id, r]))
+
+  const mergedReports = next.reports.map((r) => {
+    const old = prevById.get(r.id)
+    if (!old) return r
+    if (
+      isRawCursorSecretStoreFailure(r) &&
+      (old.state.kind === "available" || old.plan_label)
+    ) {
+      return old
+    }
+    if (
+      r.source === "zhipu" &&
+      r.state.kind === "unavailable" &&
+      r.state.problem.kind === "no_subscription" &&
+      !String(r.state.problem.message ?? "").startsWith("bigmodel_payg_connected:") &&
+      old.source === "zhipu" &&
+      old.state.kind === "unavailable" &&
+      old.state.problem.kind === "no_subscription" &&
+      String(old.state.problem.message ?? "").startsWith("bigmodel_payg_connected:")
+    ) {
+      return old
+    }
+    return r
+  })
+
+  for (const old of prev.reports) {
+    if (
+      !nextIds.has(old.id) &&
+      (old.id.startsWith("codebuddy:") || old.extension?.instance === "codeg.codebuddy")
+    ) {
+      mergedReports.push(old)
+    }
+  }
+
+  return { ...next, reports: mergedReports }
+}
+
 export const useUsageLimitsStore = create<UsageLimitsState>((set, get) => ({
   snapshot: null,
   offer: (snapshot) => {
-    if (isNewerSnapshot(get().snapshot, snapshot)) set({ snapshot })
+    const prev = get().snapshot
+    if (isNewerSnapshot(prev, snapshot)) {
+      set({ snapshot: mergeEnrichedSnapshot(prev, snapshot) })
+    }
   },
   ensure: () => {
     if (!listening) {

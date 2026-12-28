@@ -62,9 +62,28 @@ export function WallpaperBackdrop() {
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(null)
   const [transcodeOverlay, setTranscodeOverlay] =
     useState<TranscodeOverlayState | null>(null)
+  const [externalPluginMounted, setExternalPluginMounted] = useState(false)
 
   useEffect(() => {
     void loadWallpaperSettings()
+  }, [])
+
+  // Probe once whether optional external WebGL scene renderer is mounted
+  // so `scene` wallpapers auto-route seamlessly to WebGL while videos/images/web/4K
+  // stay on the fast Native Rust engine.
+  useEffect(() => {
+    let cancelled = false
+    fetch("/sidecar/health", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { mpwLoaded?: boolean } | null) => {
+        if (!cancelled) setExternalPluginMounted(Boolean(data?.mpwLoaded))
+      })
+      .catch(() => {
+        if (!cancelled) setExternalPluginMounted(false)
+      })
+    return () => {
+      cancelled = true
+    }
   }, [])
 
   // Keep CSS variables synced on every settings update
@@ -72,20 +91,31 @@ export function WallpaperBackdrop() {
     applyWallpaperCssVars(settings)
   }, [settings])
 
-  // Synchronize optional external plugin mode
+  const autoRouteSceneToExternal =
+    settings.enabled &&
+    settings.engineMode === "native" &&
+    settings.selectedKind === "scene" &&
+    externalPluginMounted
+
+  const externalActive =
+    settings.enabled &&
+    (settings.engineMode === "external" || autoRouteSceneToExternal)
+
+  // Synchronize optional external plugin mode (explicit or auto-routed scene.json)
   useEffect(() => {
     setMpkgLocale(locale)
-    if (settings.enabled && settings.engineMode === "external") {
+    if (externalActive) {
       setMpkgWallpaperEnabled(true)
       void ensureMpkgWallpaperLoaded(locale)
     } else if (host.status === "ready") {
       setMpkgWallpaperEnabled(false)
     }
-  }, [locale, settings.enabled, settings.engineMode, host.status])
+  }, [locale, externalActive, host.status])
 
   const nativeActive =
     settings.enabled &&
     settings.engineMode === "native" &&
+    !autoRouteSceneToExternal &&
     Boolean(settings.selectedPath || settings.selectedWebUrl)
 
   // Smart 4K & codec-compatibility pipeline with persistent disk cache (0ms hit on refresh!)
@@ -379,8 +409,8 @@ export function WallpaperBackdrop() {
     return { t: host.translate, ...extra }
   }, [host.nowPlaying, host.translate])
 
-  // External plugin mode dock
-  if (settings.enabled && settings.engineMode === "external") {
+  // External plugin mode dock (also active when scene.json auto-routes to WebGL)
+  if (externalActive) {
     const NowPlayingComp = host.nowPlaying?.Component ?? null
     if (!NowPlayingComp || !nowPlayingProps) return null
     return (

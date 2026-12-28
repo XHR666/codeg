@@ -611,91 +611,95 @@ export function UsageLimitCard({
       data-testid="usage-limit-card"
       className="flex flex-col gap-3 rounded-xl border border-border bg-card p-4"
     >
-      <header className="flex items-start gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center">
-          <UsageReportIcon
-            report={report}
-            className={iconAgent ? "size-7" : "size-6"}
-          />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h3 className="text-[0.8125rem] font-semibold">{title}</h3>
-            {isProvider ? <Badge>{t("badgeProvider")}</Badge> : null}
-            {origin ? (
-              <Badge className="max-w-full min-w-0">
-                <span className="truncate">
-                  {tExt("fromExtension", {
-                    name: extensionName(origin.extension),
-                  })}
-                </span>
-              </Badge>
-            ) : null}
-            {effectivePlanLabel ? (
-              <Badge
-                className={cn(
-                  report.source === "cursor" || report.source === "antigravity"
-                    ? "bg-primary/10 text-primary"
-                    : undefined
-                )}
-              >
-                {effectivePlanLabel}
-              </Badge>
-            ) : null}
-            {allowManualPlanEdit ? (
-              <button
-                type="button"
-                onClick={() => {
-                  setPlanDraft(effectivePlanLabel ?? "Pro")
-                  setEditingPlan((v) => !v)
-                }}
-                className="inline-flex h-4.5 items-center gap-0.5 rounded-4xl border border-border/70 px-1.5 text-[0.625rem] text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
-                title={isZh ? "标注当前订阅套餐（官方接口返回后会自动覆盖）" : "Set plan badge"}
-              >
-                <Pencil className="size-2.5" />
-                <span>
-                  {effectivePlanLabel
-                    ? isZh
-                      ? "改套餐"
-                      : "Plan"
-                    : isZh
-                      ? "标套餐"
-                      : "Set Plan"}
-                </span>
-              </button>
-            ) : null}
-            {live ? (
-              <Badge className="text-emerald-700 dark:text-emerald-400">
-                <span className="size-1.5 rounded-full bg-current" />
-                {t("badgeLive")}
-              </Badge>
-            ) : null}
-            {report.refresh === "manual" ? (
-              <Badge>{t("badgeManual")}</Badge>
-            ) : null}
+      <header className="flex flex-col gap-1.5">
+        <div className="flex items-start gap-2.5">
+          <span className="flex size-8 shrink-0 items-center justify-center">
+            <UsageReportIcon
+              report={report}
+              className={iconAgent ? "size-6.5" : "size-5.5"}
+            />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h3 className="truncate text-[0.875rem] leading-snug font-semibold">
+              {title}
+            </h3>
+            <p className="mt-0.5 truncate text-xs text-muted-foreground">
+              {[
+                report.account_label ? maskAccount(report.account_label) : null,
+                agentNames
+                  ? t(isProvider ? "boundBy" : "usedBy", { agents: agentNames })
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
+            </p>
           </div>
-          <p className="mt-0.5 truncate text-xs text-muted-foreground">
-            {[
-              report.account_label ? maskAccount(report.account_label) : null,
-              agentNames
-                ? t(isProvider ? "boundBy" : "usedBy", { agents: agentNames })
-                : null,
-            ]
-              .filter(Boolean)
-              .join(" · ")}
-          </p>
+          <div className="flex shrink-0 items-center gap-1 pt-0.5">
+            {checkedAt ? (
+              <span className="whitespace-nowrap text-[0.6875rem] text-muted-foreground">
+                {timeAgo(checkedAt, now, locale)}
+              </span>
+            ) : null}
+            <UsageReportRefreshButton
+              report={report}
+              onRefresh={onRefresh}
+              pending={pending}
+            />
+          </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
-          {checkedAt ? (
-            <span className="text-[0.6875rem] text-muted-foreground">
-              {timeAgo(checkedAt, now, locale)}
-            </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {isProvider ? <Badge>{t("badgeProvider")}</Badge> : null}
+          {origin ? (
+            <Badge className="max-w-full min-w-0">
+              <span className="truncate">
+                {tExt("fromExtension", {
+                  name: extensionName(origin.extension),
+                })}
+              </span>
+            </Badge>
           ) : null}
-          <UsageReportRefreshButton
-            report={report}
-            onRefresh={onRefresh}
-            pending={pending}
-          />
+          {effectivePlanLabel ? (
+            <Badge
+              className={cn(
+                report.source === "cursor" || report.source === "antigravity"
+                  ? "bg-primary/10 text-primary"
+                  : undefined
+              )}
+            >
+              {effectivePlanLabel}
+            </Badge>
+          ) : null}
+          {allowManualPlanEdit ? (
+            <button
+              type="button"
+              onClick={() => {
+                setPlanDraft(effectivePlanLabel ?? "Pro")
+                setEditingPlan((v) => !v)
+              }}
+              className="inline-flex min-h-5 shrink-0 items-center gap-0.5 rounded-4xl border border-border/70 px-1.5 py-0.5 text-[0.625rem] whitespace-nowrap leading-none text-muted-foreground transition-colors hover:border-primary/40 hover:text-foreground"
+              title={isZh ? "标注当前订阅套餐（官方接口返回后会自动覆盖）" : "Set plan badge"}
+            >
+              <Pencil className="size-2.5 shrink-0" />
+              <span>
+                {effectivePlanLabel
+                  ? isZh
+                    ? "改套餐"
+                    : "Plan"
+                  : isZh
+                    ? "标套餐"
+                    : "Set Plan"}
+              </span>
+            </button>
+          ) : null}
+          {live ? (
+            <Badge className="text-emerald-700 dark:text-emerald-400">
+              <span className="size-1.5 shrink-0 rounded-full bg-current" />
+              {t("badgeLive")}
+            </Badge>
+          ) : null}
+          {report.refresh === "manual" ? (
+            <Badge>{t("badgeManual")}</Badge>
+          ) : null}
         </div>
       </header>
 
@@ -877,7 +881,7 @@ function Badge({
   return (
     <span
       className={cn(
-        "inline-flex h-4.5 items-center gap-1 rounded-4xl bg-muted px-1.5 text-[0.6875rem] font-medium text-muted-foreground",
+        "inline-flex min-h-5 max-w-full shrink-0 items-center gap-1 rounded-4xl bg-muted px-2 py-0.5 text-[0.6875rem] leading-tight font-medium whitespace-nowrap text-muted-foreground",
         className
       )}
     >

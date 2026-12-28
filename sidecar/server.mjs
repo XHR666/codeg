@@ -30,7 +30,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInstallerManager } from "./installer.mjs";
 import { createCloudflareManager } from "./cloudflare.mjs";
@@ -330,7 +330,9 @@ async function mountMpkgWallpaperPlugin() {
 
 // --- (a) Cursor Secret-Store + DashboardService ---
 const CURSOR_CACHE_TTL_MS = 3 * 60 * 1000;
+const CURSOR_FAIL_TTL_MS = 30 * 1000;
 let cursorCache = null;
+let cursorLastGood = null;
 
 function discoverDbusAddresses() {
   const out = [];
@@ -377,7 +379,26 @@ function readCursorEmail() {
   return null;
 }
 
-function readCursorAccessToken() {
+function execSecretToolAsync(args, bus) {
+  return new Promise((resolve) => {
+    execFile(
+      "secret-tool",
+      args,
+      {
+        encoding: "utf8",
+        timeout: 2200,
+        env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus },
+      },
+      (err, stdout) => {
+        if (err) return resolve(null);
+        const raw = String(stdout || "").trim();
+        resolve(raw || null);
+      }
+    );
+  });
+}
+
+async function readCursorAccessTokenAsync() {
   // 1. Check file-based credential store first if present (fast, no subprocess)
   const fileCandidates = [
     path.join(os.homedir(), ".config", "cursor", "auth.json"),
@@ -391,22 +412,17 @@ function readCursorAccessToken() {
     }
   }
 
-  // 2. Read Linux Secret Service keyring via secret-tool on discovered D-Bus session sockets
+  // 2. Read Linux Secret Service keyring via async secret-tool (never blocks event loop)
   const buses = discoverDbusAddresses();
   const lookupPairs = [
-    ["service", "cursor-credentials", "account", "cursor-user"],
-    ["service", "cursor-access-token", "account", "cursor-user"],
+    ["lookup", "service", "cursor-credentials", "account", "cursor-user"],
+    ["lookup", "service", "cursor-access-token", "account", "cursor-user"],
   ];
   for (const bus of buses) {
     for (const args of lookupPairs) {
+      const raw = await execSecretToolAsync(args, bus);
+      if (!raw) continue;
       try {
-        const raw = execFileSync("secret-tool", ["lookup", ...args], {
-          encoding: "utf8",
-          timeout: 2500,
-          env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: bus },
-          stdio: ["ignore", "pipe", "ignore"],
-        }).trim();
-        if (!raw) continue;
         if (raw.startsWith("{")) {
           const parsed = JSON.parse(raw);
           const tok = parsed?.accessToken || parsed?.access_token;
@@ -447,12 +463,15 @@ function parseTimestampToIso(val) {
 
 async function probeCursorUsage(force = false) {
   const now = Date.now();
-  if (!force && cursorCache && now - cursorCache.checkedMs < CURSOR_CACHE_TTL_MS) {
-    return cursorCache;
+  if (cursorCache) {
+    const ttl = cursorCache.ok ? CURSOR_CACHE_TTL_MS : CURSOR_FAIL_TTL_MS;
+    if (!force && now - cursorCache.checkedMs < ttl) {
+      return cursorCache;
+    }
   }
 
   const email = readCursorEmail();
-  const cred = readCursorAccessToken();
+  const cred = await readCursorAccessTokenAsync();
   if (!cred) {
     cursorCache = {
       checkedMs: now,
@@ -706,8 +725,12 @@ function savePlanOverride(key, planLabel) {
   return cur;
 }
 
-async function enrichUsageLimitsResponse(payload, isRefresh) {
+async function enrichUsageLimitsResponse(payload, isRefresh, refreshIds = null) {
   if (!payload || !Array.isArray(payload.reports)) return payload;
+
+  const hasFilter = Array.isArray(refreshIds) && refreshIds.length > 0;
+  const shouldRefreshSource = (matcher) =>
+    isRefresh && (!hasFilter || refreshIds.some((id) => matcher(String(id || ""))));
 
   const needsBigModel = payload.reports.some(
     (r) =>
@@ -716,11 +739,26 @@ async function enrichUsageLimitsResponse(payload, isRefresh) {
       r?.state?.problem?.kind === "no_subscription"
   );
   const hasCursorReport = payload.reports.some((r) => r?.source === "cursor");
+  const refreshCursor = shouldRefreshSource((id) => id.toLowerCase().includes("cursor"));
+  const refreshBigModel = shouldRefreshSource((id) => {
+    const low = id.toLowerCase();
+    return low.includes("zhipu") || low.includes("bigmodel") || low.includes("zcode");
+  });
 
-  const [bigModelProbe, cursorProbe] = await Promise.all([
-    needsBigModel ? probeBigModelPayg(isRefresh) : Promise.resolve(null),
-    hasCursorReport ? probeCursorUsage(isRefresh) : Promise.resolve(null),
+  const [bigModelProbe, cursorProbeRaw] = await Promise.all([
+    needsBigModel ? probeBigModelPayg(refreshBigModel) : Promise.resolve(null),
+    hasCursorReport ? probeCursorUsage(refreshCursor) : Promise.resolve(null),
   ]);
+
+  if (cursorProbeRaw && cursorProbeRaw.ok) {
+    cursorLastGood = cursorProbeRaw;
+  }
+  const cursorProbe =
+    cursorProbeRaw && cursorProbeRaw.ok
+      ? cursorProbeRaw
+      : !refreshCursor && cursorLastGood && Date.now() - cursorLastGood.checkedMs < 15 * 60_000
+        ? cursorLastGood
+        : cursorProbeRaw;
 
   // 1. Apply Cursor live usage & plan
   if (cursorProbe && cursorProbe.ok) {
@@ -1330,6 +1368,7 @@ async function handleGroupsAPI(req, res, pathname) {
         folderId = await resolveFolderIdForDir(workingDir, authHeader);
       }
 
+      const injectPromptOnCreate = body.injectPrompt === true;
       const nowIso = new Date().toISOString();
       const group = {
         id: `grp_${crypto.randomBytes(6).toString("hex")}`,
@@ -1342,6 +1381,7 @@ async function handleGroupsAPI(req, res, pathname) {
           typeof body.collabPrompt === "string" && body.collabPrompt.trim()
             ? body.collabPrompt.trim()
             : DEFAULT_COLLAB_PROMPT,
+        promptInjected: injectPromptOnCreate,
         sourceConversation: sourceMeta,
         seedContext: seedSummary,
         members,
@@ -1426,6 +1466,42 @@ async function handleGroupsAPI(req, res, pathname) {
     return;
   }
 
+  if (action === "inject-prompt" && req.method === "POST") {
+    try {
+      const raw = await readRequestBody(req);
+      const body = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+      const store = loadGroupsStore();
+      const group = store.groups.find((g) => g.id === groupId);
+      if (!group) {
+        sendJson(res, 404, { ok: false, error: "group not found" });
+        return;
+      }
+      if (typeof body.collabPrompt === "string" && body.collabPrompt.trim()) {
+        group.collabPrompt = body.collabPrompt.trim();
+      }
+      group.promptInjected = true;
+      group.messages.push({
+        id: `sys_${crypto.randomBytes(4).toString("hex")}`,
+        role: "system",
+        senderId: "system",
+        senderName: "系统",
+        agentType: null,
+        color: "#64748b",
+        text: "已确认向全体成员注入协作提示词，后续发送消息将携带该协作协议。",
+        mentions: [],
+        status: "done",
+        isSeed: true,
+        createdAt: new Date().toISOString(),
+      });
+      group.updatedAt = new Date().toISOString();
+      saveGroupsStore(store);
+      sendJson(res, 200, { ok: true, group });
+    } catch (err) {
+      sendJson(res, 400, { ok: false, error: String((err && err.message) || err) });
+    }
+    return;
+  }
+
   if (action === "send" && req.method === "POST") {
     try {
       const raw = await readRequestBody(req);
@@ -1498,12 +1574,12 @@ async function handleGroupsAPI(req, res, pathname) {
         });
 
         const promptParts = [];
-        if (!member.conversationId) {
+        if (!member.conversationId && group.promptInjected !== false) {
           promptParts.push(`=== 多智能体群组协作协议 ===\n${group.collabPrompt || DEFAULT_COLLAB_PROMPT}`);
           promptParts.push(`=== 你的身份与房间成员 ===\n你是：${member.displayName} (${member.agentType})${member.rolePrompt ? `\n你的专属职责：${member.rolePrompt}` : ""}\n本群成员：\n${rosterLine}`);
-          if (group.seedContext) {
-            promptParts.push(`=== 从原会话导入的背景上下文 ===\n${group.seedContext}`);
-          }
+        }
+        if (!member.conversationId && group.seedContext) {
+          promptParts.push(`=== 从原会话导入的背景上下文 ===\n${group.seedContext}`);
         }
         promptParts.push(`=== 群组最近对话记录 ===\n${recentTranscript}`);
         promptParts.push(
@@ -1564,6 +1640,17 @@ function serveStaticFile(res, filePath, contentType) {
 async function proxyUsageLimits(req, res, pathname) {
   try {
     const body = await readRequestBody(req);
+    let refreshIds = null;
+    if (pathname === "/api/usage_limits_refresh" && body.length > 0) {
+      try {
+        const parsedReq = JSON.parse(body.toString("utf8"));
+        if (Array.isArray(parsedReq?.ids)) {
+          refreshIds = parsedReq.ids;
+        }
+      } catch {
+        refreshIds = null;
+      }
+    }
     const headers = { ...req.headers };
     delete headers["accept-encoding"];
     headers.host = `${UPSTREAM_HOST}:${UPSTREAM_PORT}`;
@@ -1591,7 +1678,8 @@ async function proxyUsageLimits(req, res, pathname) {
               const parsed = JSON.parse(raw.toString("utf8"));
               const enriched = await enrichUsageLimitsResponse(
                 parsed,
-                pathname === "/api/usage_limits_refresh"
+                pathname === "/api/usage_limits_refresh",
+                refreshIds
               );
               const outBuf = Buffer.from(JSON.stringify(enriched), "utf8");
               outHeaders["content-length"] = String(outBuf.length);
@@ -1757,7 +1845,10 @@ async function main() {
       // and forcing a full re-transcode on every page reload.
       let reqArg = req;
       let resArg = res;
-      if (pathname === "/api/mpkg-wallpaper/transcode") {
+      if (
+        pathname === "/api/mpkg-wallpaper/transcode" ||
+        pathname.startsWith("/api/mpkg-wallpaper/transcode/")
+      ) {
         reqArg = new Proxy(req, {
           get(target, prop, receiver) {
             if (prop === "aborted" || prop === "destroyed") return false;

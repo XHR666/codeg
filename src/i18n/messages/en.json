@@ -1553,7 +1553,7 @@
       "baseUrlPlaceholder": "https://codebuddy.your-company.com",
       "baseUrlHint": "Saved as CODEBUDDY_BASE_URL, pointing CodeBuddy at your private endpoint. Region stays unset.",
       "baseUrlInvalid": "Enter a valid http(s) URL.",
-      "loginHint": "No API key? Run “codebuddy” in a terminal to sign in with Tencent."
+      "loginHint": "No API key? Run “codebuddy” for Global sign-in, or “codebuddy-cn” for China Edition (isolated ~/.codebuddy-cn)."
     },
     "minimaxCode": {
       "title": "MiniMax Code setup",

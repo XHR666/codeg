@@ -120,6 +120,22 @@ struct ActiveSubscription {
     epoch: u64,
 }
 
+/// Recognizes legacy `{"type":"ping"}` heartbeat frames sent by older cached
+/// web clients before they migrated to `{"action":"ping"}`.
+fn is_legacy_ping_frame(text: &str) -> bool {
+    serde_json::from_str::<serde_json::Value>(text)
+        .ok()
+        .and_then(|v| {
+            let obj = v.as_object()?;
+            if obj.len() == 1 && obj.get("type").and_then(|t| t.as_str()) == Some("ping") {
+                Some(true)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(false)
+}
+
 /// Apply a forwarder self-cleanup signal: remove the handle for `sub_id`
 /// only if the stored epoch matches `signal_epoch`. Extracted from the
 /// select! branch so the epoch-matching invariant has a unit test.
@@ -379,7 +395,20 @@ async fn handle_ws_connection(
                                 ).await;
                             }
                             Err(e) => {
-                                tracing::warn!("[WS][WARN] malformed client message: {e}");
+                                // Tolerate legacy `{"type":"ping"}` heartbeat frames from cached
+                                // browser tabs so they receive `pong` instead of spamming WARN logs.
+                                if is_legacy_ping_frame(&text) {
+                                    handle_client_msg(
+                                        ClientMsg::Ping,
+                                        &state,
+                                        &outbound_tx,
+                                        &cleanup_tx,
+                                        &mut subscriptions,
+                                        &mut next_epoch,
+                                    ).await;
+                                } else {
+                                    tracing::warn!("[WS][WARN] malformed client message: {e}");
+                                }
                             }
                         }
                     }
@@ -674,5 +703,13 @@ mod tests {
         apply_cleanup_signal(&mut subs, "missing", 1);
 
         assert!(subs.contains_key("other"));
+    }
+
+    #[test]
+    fn recognizes_legacy_type_ping_without_accepting_unrelated_frames() {
+        assert!(is_legacy_ping_frame(r#"{"type":"ping"}"#));
+        assert!(!is_legacy_ping_frame(r#"{"type":"ping","extra":1}"#));
+        assert!(!is_legacy_ping_frame(r#"{"type":"other"}"#));
+        assert!(!is_legacy_ping_frame(r#"not-json"#));
     }
 }

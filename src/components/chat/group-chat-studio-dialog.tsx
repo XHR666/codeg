@@ -33,8 +33,9 @@ import {
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { useAcpAgents } from "@/hooks/use-acp-agents"
+import { listAllConversations } from "@/lib/api"
 import { getAgentLabel } from "@/lib/custom-agents"
-import type { AgentType } from "@/lib/types"
+import type { AgentType, DbConversationSummary } from "@/lib/types"
 import { cn } from "@/lib/utils"
 
 export interface GroupSourceConversation {
@@ -76,6 +77,7 @@ interface GroupRoom {
   workingDir: string
   folderId: number | null
   collabPrompt: string
+  promptInjected?: boolean
   sourceConversation: GroupSourceConversation | null
   seedContext: string
   members: GroupMember[]
@@ -152,6 +154,12 @@ export function GroupChatStudioDialog({
   const [draftCollabPrompt, setDraftCollabPrompt] = useState(
     isZh ? DEFAULT_COLLAB_PROMPT_ZH : DEFAULT_COLLAB_PROMPT_EN
   )
+  const [draftInjectNow, setDraftInjectNow] = useState(false)
+  const [pickedSource, setPickedSource] =
+    useState<GroupSourceConversation | null>(sourceConversation ?? null)
+  const [recentConvs, setRecentConvs] = useState<DbConversationSummary[]>([])
+  const [sourceAgentFilter, setSourceAgentFilter] = useState<string>("all")
+  const [injectingPrompt, setInjectingPrompt] = useState(false)
   const [draftMembers, setDraftMembers] = useState<
     Array<{ agentType: AgentType; rolePrompt: string }>
   >([])
@@ -291,19 +299,46 @@ export function GroupChatStudioDialog({
     )
   }
 
+  useEffect(() => {
+    if (!open) return
+    setPickedSource(sourceConversation ?? null)
+    setDraftInjectNow(false)
+    let cancelled = false
+    void listAllConversations()
+      .then((list) => {
+        if (!cancelled && Array.isArray(list)) {
+          setRecentConvs(list.slice(0, 40))
+        }
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [open, sourceConversation])
+
+  const filteredSourceConvs = useMemo(
+    () =>
+      recentConvs.filter(
+        (c) => sourceAgentFilter === "all" || c.agent_type === sourceAgentFilter
+      ),
+    [recentConvs, sourceAgentFilter]
+  )
+
   const handleCreateGroup = async () => {
     if (draftMembers.length === 0) {
       toast.warning(isZh ? "请至少选择 1 个智能体" : "Select at least 1 agent")
       return
     }
+    const effectiveSource = pickedSource ?? sourceConversation ?? null
     setCreating(true)
     try {
       const payload = {
         title: draftTitle.trim() || undefined,
-        workingDir: sourceConversation?.workingDir ?? workingDir ?? "",
-        folderId: sourceConversation?.folderId ?? folderId ?? null,
+        workingDir: effectiveSource?.workingDir ?? workingDir ?? "",
+        folderId: effectiveSource?.folderId ?? folderId ?? null,
         collabPrompt: draftCollabPrompt.trim(),
-        sourceConversation: sourceConversation ?? null,
+        injectPrompt: draftInjectNow,
+        sourceConversation: effectiveSource,
         members: draftMembers.map((m, idx) => ({
           agentType: m.agentType,
           displayName: getAgentLabel(m.agentType),
@@ -393,6 +428,37 @@ export function GroupChatStudioDialog({
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleConfirmInjectPrompt = async () => {
+    if (!activeGroup) return
+    setInjectingPrompt(true)
+    try {
+      const res = await fetch(
+        `/api/custom/groups/${encodeURIComponent(activeGroup.id)}/inject-prompt`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            collabPrompt: editCollabPrompt.trim() || activeGroup.collabPrompt,
+          }),
+        }
+      )
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok || !data.group) {
+        throw new Error(data?.error || `HTTP ${res.status}`)
+      }
+      setGroups((prev) =>
+        prev.map((g) => (g.id === data.group.id ? data.group : g))
+      )
+      toast.success(
+        isZh ? "已确认并向全体成员注入协作提示词" : "Collaboration prompt injected"
+      )
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setInjectingPrompt(false)
     }
   }
 
@@ -569,13 +635,71 @@ export function GroupChatStudioDialog({
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {creatingMode || !activeGroup ? (
               <div className="flex-1 space-y-4 overflow-y-auto p-4">
-                {sourceConversation ? (
+                {/* Optional: Pick an existing conversation from a specific agent / main agent */}
+                <div className="space-y-1.5 rounded-lg border border-border/70 bg-muted/15 p-2.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="font-medium">
+                      {isZh
+                        ? "基于已有会话拉人（可选，不选则创建新群）"
+                        : "Attach Existing Conversation (optional)"}
+                    </span>
+                    <select
+                      aria-label={isZh ? "筛选主智能体" : "Filter agent"}
+                      value={sourceAgentFilter}
+                      onChange={(e) => setSourceAgentFilter(e.target.value)}
+                      className="h-6 rounded border border-border bg-background px-1.5 text-[11px] outline-none"
+                    >
+                      <option value="all">{isZh ? "全部智能体" : "All agents"}</option>
+                      {enabledAgents.map((a) => (
+                        <option key={a.agent_type} value={a.agent_type}>
+                          {getAgentLabel(a.agent_type)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <select
+                    aria-label={isZh ? "选择已有会话" : "Pick conversation"}
+                    value={
+                      pickedSource?.folderConversationId != null
+                        ? String(pickedSource.folderConversationId)
+                        : ""
+                    }
+                    onChange={(e) => {
+                      const val = e.target.value
+                      if (!val) {
+                        setPickedSource(null)
+                        return
+                      }
+                      const hit = recentConvs.find((c) => String(c.id) === val)
+                      if (hit) {
+                        setPickedSource({
+                          folderConversationId: hit.id,
+                          agentType: hit.agent_type,
+                          title: hit.title ?? "",
+                          folderId: hit.folder_id,
+                        })
+                      }
+                    }}
+                    className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs outline-none focus:border-primary"
+                  >
+                    <option value="">
+                      {isZh ? "不绑定旧会话（直接新建空协作群）" : "No seed conversation (blank room)"}
+                    </option>
+                    {filteredSourceConvs.map((c) => (
+                      <option key={c.id} value={String(c.id)}>
+                        [{getAgentLabel(c.agent_type)}] {c.title || `#${c.id}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {pickedSource ? (
                   <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
                     <Sparkles className="size-3.5 shrink-0 text-primary" />
                     <span className="min-w-0 flex-1">
                       {isZh
-                        ? `将自动导入原会话「${sourceConversation.title || "当前对话"}」的最近 12 轮上下文并同步工作区目录。`
-                        : `Will automatically import the last 12 turns from "${sourceConversation.title || "current conversation"}" along with its workspace directory.`}
+                        ? `将带入原会话「${pickedSource.title || "当前对话"}」最近上下文；拉人后可再确认是否注入协作提示词。`
+                        : `Will import recent context from "${pickedSource.title || "conversation"}"; you can confirm prompt injection after inviting.`}
                     </span>
                   </div>
                 ) : null}
@@ -689,13 +813,26 @@ export function GroupChatStudioDialog({
                 ) : null}
 
                 <div className="space-y-1.5">
-                  <label className="text-xs font-medium">
-                    {isZh ? "群组协作提示词（注入给所有成员）" : "Shared Collaboration System Prompt"}
-                  </label>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-medium">
+                      {isZh ? "群组协作提示词草稿（默认拉人后再确认注入）" : "Collaboration Prompt Draft"}
+                    </label>
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={draftInjectNow}
+                        onChange={(e) => setDraftInjectNow(e.target.checked)}
+                        className="accent-primary"
+                      />
+                      <span>
+                        {isZh ? "建群时直接注入" : "Inject immediately"}
+                      </span>
+                    </label>
+                  </div>
                   <Textarea
                     value={draftCollabPrompt}
                     onChange={(e) => setDraftCollabPrompt(e.target.value)}
-                    rows={4}
+                    rows={3}
                     className="resize-none text-xs"
                   />
                 </div>
@@ -730,6 +867,30 @@ export function GroupChatStudioDialog({
               </div>
             ) : (
               <>
+                {/* Pending prompt injection confirmation banner (invite first, inject after confirm!) */}
+                {activeGroup.promptInjected === false ? (
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                    <span>
+                      {isZh
+                        ? "成员已入群，尚未注入协作提示词。确认成员后点击右侧按钮即可统一注入。"
+                        : "Members invited. Confirm below to inject the shared collaboration prompt."}
+                    </span>
+                    <Button
+                      type="button"
+                      size="xs"
+                      disabled={injectingPrompt}
+                      onClick={() => void handleConfirmInjectPrompt()}
+                    >
+                      {injectingPrompt ? (
+                        <Loader2 className="mr-1 size-3 animate-spin" />
+                      ) : (
+                        <Check className="mr-1 size-3" />
+                      )}
+                      {isZh ? "确认注入协作提示词" : "Inject Prompt"}
+                    </Button>
+                  </div>
+                ) : null}
+
                 {/* Active Group Roster Header */}
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-border/60 bg-muted/15 px-3 py-2">
                   <div className="flex min-w-0 flex-wrap items-center gap-1.5">

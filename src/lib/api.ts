@@ -2517,12 +2517,34 @@ export async function transcodeWallpaper(params: {
   return getTransport().call("wallpaper_transcode", params)
 }
 
+export interface WallpaperCacheEntry {
+  bucket: "transcoded" | "scene" | "thumbs" | string
+  fileName: string
+  title: string
+  sourcePath: string | null
+  bytes: number
+  modifiedMs: number
+}
+
 export async function getWallpaperCacheStats(): Promise<WallpaperCacheStats> {
   return getTransport().call("wallpaper_cache_stats", {})
 }
 
-export async function clearWallpaperCache(): Promise<WallpaperCacheStats> {
-  return getTransport().call("wallpaper_cache_clear", {})
+export async function listWallpaperCache(): Promise<WallpaperCacheEntry[]> {
+  return getTransport().call("wallpaper_cache_list", {})
+}
+
+export async function deleteWallpaperCacheItem(params: {
+  bucket: string
+  fileName: string
+}): Promise<WallpaperCacheStats> {
+  return getTransport().call("wallpaper_cache_delete_item", params)
+}
+
+export async function clearWallpaperCache(
+  bucket?: "all" | "transcoded" | "scene" | "thumbs"
+): Promise<WallpaperCacheStats> {
+  return getTransport().call("wallpaper_cache_clear", bucket ? { bucket } : {})
 }
 
 export async function deleteWallpaperFile(

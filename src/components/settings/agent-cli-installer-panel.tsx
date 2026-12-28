@@ -279,13 +279,29 @@ export function AgentCliInstallerDialog({
 
   const handleClearFinished = async () => {
     try {
-      await fetch("/api/custom/installer/jobs/clear", {
+      const res = await fetch("/api/custom/installer/jobs/clear", {
         method: "POST",
         headers: getAuthHeaders(),
       })
+      const data = (await res.json().catch(() => null)) as {
+        ok?: boolean
+        jobs?: InstallerJob[]
+        error?: string
+      } | null
+      if (!res.ok || data?.ok === false) {
+        throw new Error(data?.error || `HTTP ${res.status}`)
+      }
+      if (Array.isArray(data?.jobs)) {
+        setJobs(data.jobs)
+      } else {
+        setJobs((prev) => prev.filter((j) => j.status === "running"))
+      }
+      toast.success(isZh ? "已清除已结束任务" : "Cleared finished jobs")
       void fetchState(true)
-    } catch {
-      // ignore
+    } catch (err) {
+      toast.error(isZh ? "清除失败" : "Failed to clear jobs", {
+        description: err instanceof Error ? err.message : String(err),
+      })
     }
   }
 

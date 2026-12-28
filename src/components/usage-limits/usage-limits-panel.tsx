@@ -199,7 +199,7 @@ export function UsageLimitsPanel() {
           ) : reports.length === 0 ? (
             <EmptyState title={t("noneTitle")} hint={t("noneHint")} />
           ) : (
-            <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
               {visibleReports.map((report) => (
                 <UsageLimitCard
                   key={report.id}

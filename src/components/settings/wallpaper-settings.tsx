@@ -45,10 +45,13 @@ import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
 import {
   clearWallpaperCache,
+  deleteWallpaperCacheItem,
   deleteWallpaperFile,
   getWallpaperCacheStats,
+  listWallpaperCache,
   scanWallpapers,
   transcodeWallpaper,
+  type WallpaperCacheEntry,
   type WallpaperCacheStats,
   type WallpaperItem,
   type WallpaperPreset,
@@ -94,10 +97,16 @@ function WallpaperThumb({
   isZh: boolean
 }) {
   const [failed, setFailed] = useState(false)
+  const [loaded, setLoaded] = useState(false)
   const thumbUrl = useMemo(
     () => buildWallpaperThumbUrl(item.path, item.previewEntry ?? null),
     [item.path, item.previewEntry]
   )
+
+  useEffect(() => {
+    setFailed(false)
+    setLoaded(false)
+  }, [thumbUrl])
 
   const canAttemptThumb =
     item.kind === "image" ||
@@ -127,14 +136,35 @@ function WallpaperThumb({
   }
 
   return (
-    // eslint-disable-next-line @next/next/no-img-element
-    <img
-      src={thumbUrl}
-      alt={item.title}
-      loading="lazy"
-      onError={() => setFailed(true)}
-      className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
-    />
+    <div className="relative h-full w-full overflow-hidden bg-muted/50">
+      {!loaded ? (
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 flex items-center justify-center bg-muted/70 animate-pulse"
+        >
+          {item.kind === "video" ? (
+            <Film className="size-5 text-muted-foreground/45" />
+          ) : item.kind === "scene" ? (
+            <Sparkles className="size-5 text-muted-foreground/45" />
+          ) : (
+            <ImageIcon className="size-5 text-muted-foreground/45" />
+          )}
+        </div>
+      ) : null}
+      {/* eslint-disable-next-line @next/next/no-img-element */}
+      <img
+        src={thumbUrl}
+        alt={item.title}
+        loading="lazy"
+        decoding="async"
+        onLoad={() => setLoaded(true)}
+        onError={() => setFailed(true)}
+        className={cn(
+          "h-full w-full object-cover transition-[opacity,transform] duration-300 group-hover:scale-[1.03]",
+          loaded ? "opacity-100" : "opacity-0"
+        )}
+      />
+    </div>
   )
 }
 
@@ -286,6 +316,9 @@ export function WallpaperEngineEmbedded() {
   const [activeTab, setActiveTab] = useState<TabId>("library")
   const [scanResult, setScanResult] = useState<WallpaperScanResult | null>(null)
   const [cacheStats, setCacheStats] = useState<WallpaperCacheStats | null>(null)
+  const [cacheEntries, setCacheEntries] = useState<WallpaperCacheEntry[]>([])
+  const [showCacheManager, setShowCacheManager] = useState(false)
+  const [deletingCacheKey, setDeletingCacheKey] = useState<string | null>(null)
   const [clearingCache, setClearingCache] = useState(false)
   const [scanning, setScanning] = useState(false)
   const [newDirInput, setNewDirInput] = useState("")
@@ -311,6 +344,12 @@ export function WallpaperEngineEmbedded() {
       setCacheStats(stats)
     } catch {
       // ignore if older server
+    }
+    try {
+      const list = await listWallpaperCache()
+      if (Array.isArray(list)) setCacheEntries(list)
+    } catch {
+      // ignore if older server without wallpaper_cache_list
     }
   }, [])
 
@@ -470,15 +509,20 @@ export function WallpaperEngineEmbedded() {
     }
   }
 
-  const handleClearCache = async () => {
+  const handleClearCache = async (
+    bucket?: "all" | "transcoded" | "scene" | "thumbs"
+  ) => {
     setClearingCache(true)
     try {
-      const stats = await clearWallpaperCache()
+      const stats = await clearWallpaperCache(bucket)
       setCacheStats(stats)
+      await loadCacheStats()
       toast.success(
         isZh
-          ? "已清空转码与缩略图缓存（运行中的任务不受影响）"
-          : "Cleared wallpaper transcode & thumbnail cache"
+          ? bucket && bucket !== "all"
+            ? `已清空 ${bucket === "transcoded" ? "转码" : bucket === "scene" ? "场景提取" : "缩略图"} 缓存`
+            : "已清空全部壁纸缓存（运行中的任务不受影响）"
+          : "Cleared wallpaper cache"
       )
     } catch (err) {
       toast.error(isZh ? "清理缓存失败" : "Failed to clear cache", {
@@ -486,6 +530,32 @@ export function WallpaperEngineEmbedded() {
       })
     } finally {
       setClearingCache(false)
+    }
+  }
+
+  const handleDeleteCacheEntry = async (entry: WallpaperCacheEntry) => {
+    const key = `${entry.bucket}:${entry.fileName}`
+    setDeletingCacheKey(key)
+    try {
+      const stats = await deleteWallpaperCacheItem({
+        bucket: entry.bucket,
+        fileName: entry.fileName,
+      })
+      setCacheStats(stats)
+      setCacheEntries((prev) =>
+        prev.filter(
+          (e) => !(e.bucket === entry.bucket && e.fileName === entry.fileName)
+        )
+      )
+      toast.success(
+        isZh ? `已删除缓存项：${entry.title}` : `Deleted cache item: ${entry.title}`
+      )
+    } catch (err) {
+      toast.error(isZh ? "删除缓存项失败" : "Failed to delete cache item", {
+        description: err instanceof Error ? err.message : String(err),
+      })
+    } finally {
+      setDeletingCacheKey(null)
     }
   }
 
@@ -1445,30 +1515,113 @@ export function WallpaperEngineEmbedded() {
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-2">
-              <span className="text-[11px] text-muted-foreground">
-                {cacheStats
-                  ? isZh
-                    ? `转码缓存 ${cacheStats.transcodeFiles} 个 (${formatBytes(cacheStats.transcodeBytes)}) · 场景提取 ${cacheStats.sceneCacheFiles} 个 (${formatBytes(cacheStats.sceneCacheBytes)}) · 缩略图 ${cacheStats.thumbFiles} 个`
-                    : `Transcodes: ${cacheStats.transcodeFiles} (${formatBytes(cacheStats.transcodeBytes)}) · Scene cache: ${cacheStats.sceneCacheFiles}`
-                  : isZh
-                    ? "缓存上限：最多 12 个转码产物 / 512 MB 自动 LRU 回收"
-                    : "LRU cap: 12 transcoded videos / 512 MB"}
-              </span>
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={clearingCache}
-                onClick={() => void handleClearCache()}
-              >
-                {clearingCache ? (
-                  <Loader2 className="mr-1 size-3 animate-spin" />
-                ) : (
-                  <Trash2 className="mr-1 size-3" />
-                )}
-                {isZh ? "清空转码缓存" : "Clear Cache"}
-              </Button>
+            <div className="space-y-2 border-t border-border/60 pt-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  {cacheStats
+                    ? isZh
+                      ? `转码 ${cacheStats.transcodeFiles} 个 (${formatBytes(cacheStats.transcodeBytes)}) · 场景 ${cacheStats.sceneCacheFiles} 个 (${formatBytes(cacheStats.sceneCacheBytes)}) · 缩略图 ${cacheStats.thumbFiles} 个 (${formatBytes(cacheStats.thumbBytes)})`
+                      : `Transcodes: ${cacheStats.transcodeFiles} (${formatBytes(cacheStats.transcodeBytes)}) · Scene: ${cacheStats.sceneCacheFiles} · Thumbs: ${cacheStats.thumbFiles}`
+                    : isZh
+                      ? "缓存上限：最多 12 个转码产物 / 512 MB 自动 LRU 回收"
+                      : "LRU cap: 12 transcoded videos / 512 MB"}
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="secondary"
+                    onClick={() => {
+                      setShowCacheManager((v) => !v)
+                      void loadCacheStats()
+                    }}
+                  >
+                    {showCacheManager
+                      ? isZh
+                        ? "收起明细"
+                        : "Hide Items"
+                      : isZh
+                        ? `逐项清理 (${cacheEntries.length})`
+                        : `Manage Items (${cacheEntries.length})`}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={clearingCache}
+                    onClick={() => void handleClearCache("transcoded")}
+                  >
+                    {isZh ? "只清转码" : "Clear Transcodes"}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={clearingCache}
+                    onClick={() => void handleClearCache("all")}
+                  >
+                    {clearingCache ? (
+                      <Loader2 className="mr-1 size-3 animate-spin" />
+                    ) : (
+                      <Trash2 className="mr-1 size-3" />
+                    )}
+                    {isZh ? "清空全部" : "Clear All"}
+                  </Button>
+                </div>
+              </div>
+
+              {showCacheManager ? (
+                <div className="max-h-52 space-y-1 overflow-y-auto rounded-md border border-border/60 bg-background/70 p-2">
+                  {cacheEntries.length === 0 ? (
+                    <p className="py-3 text-center text-[11px] text-muted-foreground">
+                      {isZh ? "暂无缓存文件" : "No cached files"}
+                    </p>
+                  ) : (
+                    cacheEntries.map((entry) => {
+                      const k = `${entry.bucket}:${entry.fileName}`
+                      const busy = deletingCacheKey === k
+                      return (
+                        <div
+                          key={k}
+                          className="flex items-center justify-between gap-2 rounded border border-border/50 bg-card px-2 py-1 text-[11px]"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate font-medium">{entry.title}</p>
+                            <p className="text-[10px] text-muted-foreground">
+                              {entry.bucket === "transcoded"
+                                ? isZh
+                                  ? "转码 MP4"
+                                  : "Transcoded"
+                                : entry.bucket === "scene"
+                                  ? isZh
+                                    ? "场景提取"
+                                    : "Scene"
+                                  : isZh
+                                    ? "缩略图"
+                                    : "Thumb"}{" "}
+                              · {formatBytes(entry.bytes)}
+                            </p>
+                          </div>
+                          <Button
+                            type="button"
+                            size="xs"
+                            variant="ghost"
+                            disabled={busy}
+                            className="h-6 px-1.5 text-destructive hover:bg-destructive/10"
+                            onClick={() => void handleDeleteCacheEntry(entry)}
+                          >
+                            {busy ? (
+                              <Loader2 className="size-3 animate-spin" />
+                            ) : (
+                              <Trash2 className="size-3" />
+                            )}
+                          </Button>
+                        </div>
+                      )
+                    })
+                  )}
+                </div>
+              ) : null}
             </div>
           </div>
         </div>

@@ -13,7 +13,21 @@ import { attachRef } from "@/lib/attach-ref"
 
 // Radix dismiss events are cancelable `CustomEvent`s; cancelling is all this
 // guard needs from them, so it stays structural and works for every surface.
-type CancelableDismissEvent = { preventDefault: () => void }
+type CancelableDismissEvent = {
+  target?: EventTarget | null
+  detail?: { originalEvent?: { target?: EventTarget | null } }
+  preventDefault: () => void
+}
+
+function isInsideSonnerToaster(event?: CancelableDismissEvent): boolean {
+  const candidates = [event?.detail?.originalEvent?.target, event?.target]
+  for (const t of candidates) {
+    if (t instanceof Element && t.closest("[data-sonner-toaster], [data-sonner-toast]")) {
+      return true
+    }
+  }
+  return false
+}
 
 /**
  * Keeps a Radix `Dialog` / `Popover` open when the press that closed a nested
@@ -88,7 +102,9 @@ export function useNestedLayerDismissGuard<T extends HTMLElement = HTMLElement>(
   )
 
   const onPointerDownOutside = useCallback((event: CancelableDismissEvent) => {
-    if (shieldedAtPressRef.current) event.preventDefault()
+    if (shieldedAtPressRef.current || isInsideSonnerToaster(event)) {
+      event.preventDefault()
+    }
   }, [])
 
   return { node, setNode, onPointerDownOutside }
