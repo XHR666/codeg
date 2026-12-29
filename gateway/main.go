@@ -4,17 +4,24 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -141,6 +148,103 @@ func isLoopbackIP(ipStr string) bool {
 	return ip.IsLoopback()
 }
 
+func isHTTPSRequest(r *http.Request) bool {
+	return r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
+}
+
+// pqTLSConfig enforces TLS 1.3 with Go 1.24 native post-quantum hybrid key
+// exchange (ML-KEM-768 + X25519, RFC/IETF X25519MLKEM768), falling back only
+// to classical X25519 if the peer does not yet advertise ML-KEM-768.
+func pqTLSConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{
+			tls.X25519MLKEM768,
+			tls.X25519,
+		},
+	}
+}
+
+func loadOrCreateSelfSignedCert(dataDir string) (tls.Certificate, error) {
+	tlsDir := filepath.Join(dataDir, "tls")
+	if err := os.MkdirAll(tlsDir, 0o700); err != nil {
+		return tls.Certificate{}, err
+	}
+	certPath := filepath.Join(tlsDir, "gateway.crt")
+	keyPath := filepath.Join(tlsDir, "gateway.key")
+	if cert, err := tls.LoadX509KeyPair(certPath, keyPath); err == nil {
+		return cert, nil
+	}
+
+	priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	serialLimit := new(big.Int).Lsh(big.NewInt(1), 128)
+	serial, err := rand.Int(rand.Reader, serialLimit)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	ips := []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("::1")}
+	for _, s := range listLanIPs() {
+		if ip := net.ParseIP(s); ip != nil {
+			ips = append(ips, ip)
+		}
+	}
+	tmpl := x509.Certificate{
+		SerialNumber: serial,
+		Subject:      pkix.Name{CommonName: "codeg-gateway"},
+		NotBefore:    time.Now().Add(-1 * time.Hour),
+		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		DNSNames:     []string{"localhost"},
+		IPAddresses:  ips,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &tmpl, &tmpl, &priv.PublicKey, priv)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	keyDER, err := x509.MarshalECPrivateKey(priv)
+	if err != nil {
+		return tls.Certificate{}, err
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	if err := os.WriteFile(certPath, certPEM, 0o644); err != nil {
+		return tls.Certificate{}, err
+	}
+	if err := os.WriteFile(keyPath, keyPEM, 0o600); err != nil {
+		return tls.Certificate{}, err
+	}
+	return tls.X509KeyPair(certPEM, keyPEM)
+}
+
+func writeSecurityHeaders(w http.ResponseWriter, r *http.Request) {
+	h := w.Header()
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("X-Frame-Options", "DENY")
+	h.Set("Referrer-Policy", "no-referrer")
+	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+	if !isLoopbackRequest(r) {
+		h.Set("X-Robots-Tag", "noindex, nofollow, noarchive")
+	}
+	if isHTTPSRequest(r) {
+		h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+	}
+}
+
+// writeBareUnauthorized returns a minimal fail-closed error with zero HTML,
+// zero app fingerprinting, and zero asset exposure (modeled on strict tunnel
+// origin gating).
+func writeBareUnauthorized(w http.ResponseWriter, status int) {
+	h := w.Header()
+	h.Set("Content-Type", "text/plain; charset=utf-8")
+	h.Set("Cache-Control", "no-store")
+	w.WriteHeader(status)
+	_, _ = w.Write([]byte("授权失败 / Unauthorized\n缺少或无效的访问令牌。\n"))
+}
+
 func hasReverseProxyHeaders(r *http.Request) bool {
 	return strings.TrimSpace(r.Header.Get("CF-Connecting-IP")) != "" ||
 		strings.TrimSpace(r.Header.Get("CF-Ray")) != "" ||
@@ -258,6 +362,7 @@ func newGateway() (*Gateway, error) {
 
 	g.pluginProxy = httputil.NewSingleHostReverseProxy(pluginsURL)
 	g.pluginProxy.FlushInterval = -1
+	g.pluginProxy.Transport = &http.Transport{TLSClientConfig: pqTLSConfig()}
 	g.pluginProxy.ErrorHandler = func(w http.ResponseWriter, r *http.Request, err error) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.WriteHeader(http.StatusBadGateway)
@@ -269,6 +374,7 @@ func newGateway() (*Gateway, error) {
 
 	g.coreProxy = httputil.NewSingleHostReverseProxy(coreURL)
 	g.coreProxy.FlushInterval = -1
+	g.coreProxy.Transport = &http.Transport{TLSClientConfig: pqTLSConfig()}
 	g.coreProxy.ModifyResponse = func(resp *http.Response) error {
 		if resp.StatusCode != http.StatusOK {
 			return nil
@@ -653,8 +759,18 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 
-	// Health endpoint (loopback or authenticated)
+	// Health endpoint (loopback or authenticated; bare 403 fail-closed over proxy)
 	if path == "/api/gateway/health" && r.Method == http.MethodGet {
+		if !isLoopbackRequest(r) {
+			if _, _, authed := g.authenticateRequest(r); !authed {
+				if hasReverseProxyHeaders(r) {
+					writeBareUnauthorized(w, http.StatusForbidden)
+				} else {
+					writeJSON(w, http.StatusUnauthorized, map[string]any{"ok": false, "error": "Unauthorized"})
+				}
+				return
+			}
+		}
 		g.mu.RLock()
 		lanOn := g.cfg.LanEnabled
 		port := g.cfg.Port
@@ -713,6 +829,7 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 			Path:     "/",
 			MaxAge:   -1,
 			HttpOnly: true,
+			Secure:   isHTTPSRequest(r),
 			SameSite: http.SameSiteLaxMode,
 		})
 		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
@@ -721,6 +838,10 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 
 	// All management routes below require admin privilege (loopback or master token)
 	if !g.isAdminRequest(r) {
+		if hasReverseProxyHeaders(r) {
+			writeBareUnauthorized(w, http.StatusForbidden)
+			return
+		}
 		writeJSON(w, http.StatusForbidden, map[string]any{
 			"ok":    false,
 			"error": "Gateway management is restricted to the host machine or master token",
@@ -755,17 +876,24 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 		bind := g.activeBind
 		g.srvMu.Unlock()
 
+		tlsActive := os.Getenv("CODEG_ENABLE_TLS") == "1" ||
+			(strings.TrimSpace(os.Getenv("CODEG_TLS_CERT")) != "" && strings.TrimSpace(os.Getenv("CODEG_TLS_KEY")) != "")
+
 		writeJSON(w, http.StatusOK, map[string]any{
-			"ok":               true,
-			"lanEnabled":       lanOn,
-			"bindAddr":         bind,
-			"port":             port,
-			"lanIps":           listLanIPs(),
-			"tokens":           views,
-			"activeWs":         g.wsTotal.Load(),
-			"rateLimitBlocked": g.rlBlocked.Load(),
-			"pluginsUp":        probeTCP(g.pluginsAddr),
-			"coreUp":           probeTCP(g.coreAddr),
+			"ok":                     true,
+			"lanEnabled":             lanOn,
+			"bindAddr":               bind,
+			"port":                   port,
+			"lanIps":                 listLanIPs(),
+			"tokens":                 views,
+			"activeWs":               g.wsTotal.Load(),
+			"rateLimitBlocked":       g.rlBlocked.Load(),
+			"pluginsUp":              probeTCP(g.pluginsAddr),
+			"coreUp":                 probeTCP(g.coreAddr),
+			"tlsActive":              tlsActive,
+			"tlsMinVersion":          "TLSv1.3",
+			"tlsPqMode":              "X25519MLKEM768+X25519",
+			"strictTunnelFailClosed": true,
 		})
 		return
 	}
@@ -1069,9 +1197,11 @@ func isPluginRoute(method, path string) bool {
 }
 
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	writeSecurityHeaders(w, r)
 	path := r.URL.Path
 	ip := clientIP(r)
 	loopback := isLoopbackRequest(r)
+	viaProxy := hasReverseProxyHeaders(r)
 
 	// 1. Gateway native API
 	if strings.HasPrefix(path, "/api/gateway/") {
@@ -1079,12 +1209,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1b. Cloudflare Tunnel control endpoints are strictly loopback/master-token only
-	if strings.HasPrefix(path, "/api/custom/cloudflare/") || path == "/api/custom/cloudflare" {
+	// 1b. Cloudflare Tunnel & Installer control endpoints are strictly loopback/master-token only
+	if strings.HasPrefix(path, "/api/custom/cloudflare/") || path == "/api/custom/cloudflare" ||
+		strings.HasPrefix(path, "/api/custom/installer/") || path == "/api/custom/installer" {
 		if !g.isAdminRequest(r) {
+			if viaProxy {
+				writeBareUnauthorized(w, http.StatusForbidden)
+				return
+			}
 			writeJSON(w, http.StatusForbidden, map[string]any{
 				"ok":    false,
-				"error": "Cloudflare tunnel settings can only be managed from localhost (127.0.0.1) or with the master token",
+				"error": "Restricted to localhost (127.0.0.1) or master token",
 			})
 			return
 		}
@@ -1099,14 +1234,22 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		r.URL.Query().Get("token") != "" {
 		if g.checkRateLimited(ip) {
 			w.Header().Set("Retry-After", "300")
-			renderLoginPage(w, "尝试次数过多，请 5 分钟后再试。")
+			if viaProxy {
+				writeBareUnauthorized(w, http.StatusTooManyRequests)
+			} else {
+				renderLoginPage(w, "尝试次数过多，请 5 分钟后再试。")
+			}
 			return
 		}
 		rawTok := r.URL.Query().Get("token")
 		tid, _, exp, ok := g.validateRawToken(rawTok, ip, true)
 		if !ok {
 			g.recordAuthFail(ip)
-			renderLoginPage(w, "链接中的访问令牌无效、已过期或已被吊销。")
+			if viaProxy {
+				writeBareUnauthorized(w, http.StatusForbidden)
+			} else {
+				renderLoginPage(w, "链接中的访问令牌无效、已过期或已被吊销。")
+			}
 			return
 		}
 		g.setSessionCookie(w, r, tid, exp)
@@ -1123,16 +1266,20 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 3. Authentication check
+	// 3. Authentication check (strict fail-closed bare 403 over Cloudflare / reverse proxies!)
 	tokenID, isSubToken, authed := g.authenticateRequest(r)
 	if !loopback && !authed {
 		if g.checkRateLimited(ip) {
 			w.Header().Set("Retry-After", "300")
-			http.Error(w, "Too Many Requests", http.StatusTooManyRequests)
+			writeBareUnauthorized(w, http.StatusTooManyRequests)
 			return
 		}
 		if extractBearer(r) != "" {
 			g.recordAuthFail(ip)
+		}
+		if viaProxy {
+			writeBareUnauthorized(w, http.StatusForbidden)
+			return
 		}
 		if strings.HasPrefix(path, "/api/") || strings.HasPrefix(path, "/ws/") || isWebSocketUpgrade(r) {
 			writeJSON(w, http.StatusUnauthorized, map[string]any{
@@ -1141,7 +1288,6 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
-		// Allow static manifest/icons to load cleanly; gate HTML/app entrypoints
 		renderLoginPage(w, "")
 		return
 	}
@@ -1196,16 +1342,44 @@ func (g *Gateway) startListener() (*http.Server, error) {
 	if err != nil {
 		return nil, err
 	}
+
+	scheme := "http"
+	certFile := strings.TrimSpace(os.Getenv("CODEG_TLS_CERT"))
+	keyFile := strings.TrimSpace(os.Getenv("CODEG_TLS_KEY"))
+	enableTLS := os.Getenv("CODEG_ENABLE_TLS") == "1" || (certFile != "" && keyFile != "")
+	var tlsCfg *tls.Config
+	if enableTLS {
+		var cert tls.Certificate
+		if certFile != "" && keyFile != "" {
+			cert, err = tls.LoadX509KeyPair(certFile, keyFile)
+		} else {
+			cert, err = loadOrCreateSelfSignedCert(g.dataDir)
+		}
+		if err != nil {
+			_ = ln.Close()
+			return nil, fmt.Errorf("failed to initialize PQ TLS 1.3 cert: %w", err)
+		}
+		tlsCfg = pqTLSConfig()
+		tlsCfg.Certificates = []tls.Certificate{cert}
+		ln = tls.NewListener(ln, tlsCfg)
+		scheme = "https"
+	}
+
 	srv := &http.Server{
 		Handler:           g,
 		ReadHeaderTimeout: 15 * time.Second,
+		TLSConfig:         tlsCfg,
 	}
 	g.srvMu.Lock()
 	g.activeSrv = srv
 	g.activeBind = bind
 	g.srvMu.Unlock()
 
-	log.Printf("[codeg-gateway] Listening on http://%s (core=%s, plugins=%s)", bind, g.coreAddr, g.pluginsAddr)
+	if enableTLS {
+		log.Printf("[codeg-gateway] Listening on %s://%s (TLSv1.3 X25519MLKEM768+X25519, core=%s, plugins=%s)", scheme, bind, g.coreAddr, g.pluginsAddr)
+	} else {
+		log.Printf("[codeg-gateway] Listening on %s://%s (core=%s, plugins=%s)", scheme, bind, g.coreAddr, g.pluginsAddr)
+	}
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Printf("[codeg-gateway] serve error on %s: %v", bind, err)
