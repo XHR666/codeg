@@ -66,7 +66,8 @@
       "quick_messages": "빠른 메시지",
       "voice": "음성 입력",
       "logs": "실행 로그",
-      "wallpaper": "배경화면 엔진"
+      "wallpaper": "배경화면 엔진",
+      "connections": "외부 연결 및 기기"
     }
   },
   "AppearanceSettings": {

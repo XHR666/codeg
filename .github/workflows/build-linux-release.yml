@@ -276,7 +276,7 @@ jobs:
           chmod +x "${PKG_DIR}/bin/"*
 
           tar xzf dist-web/codeg-web-static.tar.gz -C "${PKG_DIR}/share"
-          cp sidecar/server.mjs sidecar/installer.mjs sidecar/cloudflare.mjs sidecar/webloader.mjs sidecar/storage-and-auth.mjs sidecar/overlay.css "${PKG_DIR}/share/sidecar/"
+          cp sidecar/server.mjs sidecar/installer.mjs sidecar/cloudflare.mjs sidecar/webloader.mjs sidecar/storage-and-auth.mjs sidecar/wallpaper-logs.mjs sidecar/adb-connections.mjs sidecar/group-collab.mjs sidecar/overlay.css "${PKG_DIR}/share/sidecar/"
           cp -a sidecar/wallpaper-renderer "${PKG_DIR}/share/sidecar/"
           cp THIRD-PARTY.md "${PKG_DIR}/share/"
 

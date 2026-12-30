@@ -91,4 +91,76 @@ mod tests {
         assert!((parse_fraction("60000/1001") - 59.94006).abs() < 0.01);
         assert_eq!(parse_fraction("30/0"), 0.0);
     }
+
+    #[test]
+    fn classify_pkg_kind_detects_flat_pkgm_scene_json() {
+        let table = PkgTable {
+            magic: "PKGM0018".to_string(),
+            data_start: 128,
+            entries: vec![
+                PkgEntry { name: "project.json".to_string(), offset: 0, length: 64 },
+                PkgEntry { name: "scene.json".to_string(), offset: 64, length: 512 },
+                PkgEntry { name: "preview.gif".to_string(), offset: 576, length: 2048 },
+                PkgEntry { name: "materials/bg.tex".to_string(), offset: 2624, length: 4096 },
+            ],
+        };
+        let proj = serde_json::json!({ "type": "Scene", "file": "scene.json", "preview": "preview.gif" });
+        let (kind, media, scene) = classify_pkg_kind(
+            &table,
+            Some(&proj),
+            None,
+            Some("preview.gif".to_string()),
+        );
+        assert_eq!(kind, "scene");
+        assert_eq!(media.as_deref(), Some("scene.json"));
+        assert_eq!(scene.as_deref(), Some("scene.json"));
+    }
+
+    #[test]
+    fn classify_pkg_kind_preserves_video_and_pure_image_packs() {
+        let vid_table = PkgTable {
+            magic: "PKGM0018".to_string(),
+            data_start: 64,
+            entries: vec![
+                PkgEntry { name: "loop.mp4".to_string(), offset: 0, length: 1024 },
+                PkgEntry { name: "preview.jpg".to_string(), offset: 1024, length: 256 },
+            ],
+        };
+        let (kind_v, media_v, scene_v) = classify_pkg_kind(
+            &vid_table,
+            None,
+            Some("loop.mp4".to_string()),
+            Some("preview.jpg".to_string()),
+        );
+        assert_eq!(kind_v, "video");
+        assert_eq!(media_v.as_deref(), Some("loop.mp4"));
+        assert_eq!(scene_v, None);
+
+        let img_table = PkgTable {
+            magic: "PKGM0018".to_string(),
+            data_start: 64,
+            entries: vec![
+                PkgEntry { name: "preview.png".to_string(), offset: 0, length: 256 },
+            ],
+        };
+        let (kind_i, media_i, scene_i) = classify_pkg_kind(
+            &img_table,
+            None,
+            None,
+            Some("preview.png".to_string()),
+        );
+        assert_eq!(kind_i, "image");
+        assert_eq!(media_i.as_deref(), Some("preview.png"));
+        assert_eq!(scene_i, None);
+    }
+
+    #[test]
+    fn is_truthy_flag_accepts_one_and_true() {
+        assert!(is_truthy_flag(Some("1")));
+        assert!(is_truthy_flag(Some("true")));
+        assert!(is_truthy_flag(Some(" TRUE ")));
+        assert!(!is_truthy_flag(Some("0")));
+        assert!(!is_truthy_flag(Some("false")));
+        assert!(!is_truthy_flag(None));
+    }
 }

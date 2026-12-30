@@ -158,6 +158,7 @@ export function GroupChatStudioDialog({
     isZh ? DEFAULT_COLLAB_PROMPT_ZH : DEFAULT_COLLAB_PROMPT_EN
   )
   const [draftInjectNow, setDraftInjectNow] = useState(false)
+  const [reuseSourceSession, setReuseSourceSession] = useState(true)
   const [pickedSource, setPickedSource] =
     useState<GroupSourceConversation | null>(sourceConversation ?? null)
   const [recentConvs, setRecentConvs] = useState<DbConversationSummary[]>([])
@@ -379,6 +380,7 @@ export function GroupChatStudioDialog({
         folderId: effectiveSource?.folderId ?? folderId ?? null,
         collabPrompt: draftCollabPrompt.trim(),
         injectPrompt: draftInjectNow,
+        reuseSourceSession,
         sourceConversation: effectiveSource,
         members: draftMembers.map((m, idx) => ({
           agentType: m.agentType,
@@ -740,6 +742,17 @@ export function GroupChatStudioDialog({
                           title: hit.title ?? "",
                           folderId: hit.folder_id,
                         })
+                        // Auto-ensure the host conversation's agent is invited first
+                        setDraftMembers((prev) =>
+                          prev.some((m) => m.agentType === hit.agent_type)
+                            ? prev
+                            : [{ agentType: hit.agent_type, rolePrompt: "" }, ...prev]
+                        )
+                        if (!draftTitle.trim() && hit.title?.trim()) {
+                          setDraftTitle(
+                            isZh ? `协作群：${hit.title.trim()}` : `Group: ${hit.title.trim()}`
+                          )
+                        }
                       }
                     }}
                     className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs outline-none focus:border-primary"
@@ -756,13 +769,28 @@ export function GroupChatStudioDialog({
                 </div>
 
                 {pickedSource ? (
-                  <div className="flex items-center gap-2 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
-                    <Sparkles className="size-3.5 shrink-0 text-primary" />
-                    <span className="min-w-0 flex-1">
-                      {isZh
-                        ? `将带入原会话「${pickedSource.title || "当前对话"}」最近上下文；拉人后可再确认是否注入协作提示词。`
-                        : `Will import recent context from "${pickedSource.title || "conversation"}"; you can confirm prompt injection after inviting.`}
-                    </span>
+                  <div className="space-y-1.5 rounded-lg border border-primary/30 bg-primary/5 px-3 py-2 text-xs">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="size-3.5 shrink-0 text-primary" />
+                      <span className="min-w-0 flex-1">
+                        {isZh
+                          ? `已选中原会话「${pickedSource.title || "当前对话"}」：拉其他智能体入群后，可先查看上下文再确认是否注入协作提示词。`
+                          : `Attached "${pickedSource.title || "conversation"}": invite other agents first, then confirm collaboration prompt injection in-room.`}
+                      </span>
+                    </div>
+                    <label className="flex cursor-pointer items-center gap-2 pl-5 text-[11px] text-muted-foreground">
+                      <input
+                        type="checkbox"
+                        checked={reuseSourceSession}
+                        onChange={(e) => setReuseSourceSession(e.target.checked)}
+                        className="accent-primary"
+                      />
+                      <span>
+                        {isZh
+                          ? "原会话智能体直接复用该会话（保留原多轮完整记忆；新拉入智能体自动同步最近上下文）"
+                          : "Host agent reuses its native conversation session (invited agents receive imported transcript)"}
+                      </span>
+                    </label>
                   </div>
                 ) : null}
 

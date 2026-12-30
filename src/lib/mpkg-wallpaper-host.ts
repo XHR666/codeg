@@ -298,14 +298,12 @@ function buildCordisShimCtx() {
         const reg: MpkgSlotRegistration = { meta: meta || {}, Component }
         if (meta?.name === "settings.section") {
           state.section = reg
-        } else if (meta?.name === "sidebar.footer.action") {
-          state.nowPlaying = reg
         }
+        // Intentionally ignore `sidebar.footer.action` (Now Playing card removed)
         notify()
         return {
           dispose() {
             if (state.section === reg) state.section = null
-            if (state.nowPlaying === reg) state.nowPlaying = null
             notify()
           },
         }

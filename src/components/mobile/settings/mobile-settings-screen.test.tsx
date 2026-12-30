@@ -236,6 +236,7 @@ describe("MobileSettingsScreen", () => {
     ])
     expect(groupRows(M.system)).toEqual([
       NAV.remote_access,
+      NAV.connections,
       NAV.system,
       NAV.logs,
     ])
@@ -245,7 +246,7 @@ describe("MobileSettingsScreen", () => {
   it("leaves Remote access out where this window does not list it", () => {
     h.remoteAccess = false
     renderMe()
-    expect(groupRows(M.system)).toEqual([NAV.system, NAV.logs])
+    expect(groupRows(M.system)).toEqual([NAV.connections, NAV.system, NAV.logs])
   })
 
   it("pushes a Settings page", () => {

@@ -7,12 +7,14 @@ import { scanWallpapers, transcodeWallpaper } from "@/lib/api"
 import {
   applyWallpaperCssVars,
   buildWallpaperStreamUrl,
-  buildWallpaperThumbUrl,
   buildWallpaperWebUrl,
   fetchWallpaperTranscodeStatus,
+  getCachedResolvedVideoPath,
   getWallpaperStoreSnapshot,
   loadWallpaperSettings,
   probeWallpaperMedia,
+  reportWallpaperError,
+  setCachedResolvedVideoPath,
   subscribeWallpaperStore,
   updateWallpaperSettings,
 } from "@/lib/wallpaper-store"
@@ -35,11 +37,13 @@ interface TranscodeOverlayState {
  *
  * - Default ("native"): renders directly from Codeg's Rust backend
  *   (`/api/wallpaper/stream` HTTP 206 Range, `/api/wallpaper/web` HTML scenes,
- *   `.mpkg` / `scene.pkg` TEX video & frame carving, `ffprobe` + detached
- *   persistent 4K background transcoding cache that NEVER re-transcodes on
- *   browser refresh, unified fog veil, power-save pause, auto-rotation).
+ *   built-in MIT `/webloader/` WebGL2 scene renderer via `&raw=1` verbatim
+ *   container streaming, `ffprobe` + detached persistent 4K background
+ *   transcoding cache that NEVER re-transcodes on refresh, zero preview-image
+ *   flash on load/switch, and automatic bounded error reporting).
  * - Optional ("external"): lazily attaches an external plugin when explicitly
  *   selected by the user and configured via `CODEG_WALLPAPER_PLUGIN_DIR`.
+ *   (Now Playing card has been removed from this Rust build.)
  */
 export function WallpaperBackdrop() {
   const locale = useLocale()
@@ -60,7 +64,11 @@ export function WallpaperBackdrop() {
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const sceneIframeRef = useRef<HTMLIFrameElement | null>(null)
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null)
-  const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(null)
+  const [resolvedOverride, setResolvedOverride] = useState<{
+    sourceKey: string
+    url: string | null
+    fromCache: boolean
+  } | null>(null)
   const [transcodeOverlay, setTranscodeOverlay] =
     useState<TranscodeOverlayState | null>(null)
   const [builtinSceneAvailable, setBuiltinSceneAvailable] = useState(true)
@@ -122,7 +130,7 @@ export function WallpaperBackdrop() {
     settings.enabled &&
     (settings.engineMode === "external" || autoRouteSceneToExternal)
 
-  // Synchronize optional external plugin mode (explicit or auto-routed scene.json)
+  // Synchronize optional external plugin mode
   useEffect(() => {
     setMpkgLocale(locale)
     if (externalActive) {
@@ -139,7 +147,126 @@ export function WallpaperBackdrop() {
     !autoRouteSceneToExternal &&
     Boolean(settings.selectedPath || settings.selectedWebUrl)
 
-  // Smart 4K & codec-compatibility pipeline with persistent disk cache (0ms hit on refresh!)
+  // Compute immediate frame-0 stream URL for video wallpapers (cached MP4 if
+  // known, otherwise direct stream) so page refresh/switch NEVER flashes a
+  // preview thumbnail while ffprobe completes.
+  const mediaSourceKey = `${settings.selectedPath ?? ""}|${settings.selectedEntry ?? ""}|${settings.selectedKind ?? ""}|${settings.resMax}|${settings.fpsCap}`
+
+  const immediateVideoUrl = useMemo(() => {
+    if (
+      !nativeActive ||
+      useBuiltinSceneIframe ||
+      !settings.selectedPath ||
+      settings.selectedKind !== "video"
+    ) {
+      return null
+    }
+    const cachedPath = getCachedResolvedVideoPath(
+      settings.selectedPath,
+      settings.selectedEntry,
+      settings.resMax,
+      settings.fpsCap
+    )
+    if (cachedPath) {
+      return {
+        url: buildWallpaperStreamUrl(cachedPath, null),
+        fromCache: true,
+      }
+    }
+    return {
+      url: buildWallpaperStreamUrl(settings.selectedPath, settings.selectedEntry),
+      fromCache: false,
+    }
+  }, [
+    nativeActive,
+    useBuiltinSceneIframe,
+    settings.selectedPath,
+    settings.selectedEntry,
+    settings.selectedKind,
+    settings.resMax,
+    settings.fpsCap,
+  ])
+
+  // Built-in MIT WebGL scene renderer URL — MUST stay above all early returns
+  // (React Rules of Hooks) and MUST request &raw=1 so Rust streams the intact
+  // PKGM/PKGV archive rather than carving an embedded .tex asset!
+  const builtinSceneIframeUrl = useMemo(() => {
+    if (!nativeActive || !useBuiltinSceneIframe || !settings.selectedPath) {
+      return null
+    }
+    const rawPkgUrl = buildWallpaperStreamUrl(settings.selectedPath, null, {
+      raw: true,
+    })
+    const params = new URLSearchParams({
+      embed: "1",
+      noui: "1",
+      pkgurl: rawPkgUrl,
+    })
+    if (settings.muted) {
+      params.set("audio", "0")
+    }
+    return `/webloader/?${params.toString()}`
+  }, [nativeActive, useBuiltinSceneIframe, settings.selectedPath, settings.muted])
+
+  // Capture runtime errors emitted by /webloader/ iframe (`mpw-cap`) and
+  // report them to the strictly bounded sidecar error log ring buffer.
+  useEffect(() => {
+    if (!useBuiltinSceneIframe) return
+    const onMessage = (ev: MessageEvent) => {
+      const data = ev.data
+      if (!data || typeof data !== "object") return
+      if (data.type === "mpw-cap") {
+        const errs = Array.isArray(data.errs)
+          ? data.errs.filter((x: unknown) => typeof x === "string" && x.trim())
+          : []
+        if (data.ok === false || errs.length > 0) {
+          reportWallpaperError({
+            level: data.ok === false ? "error" : "warn",
+            source: "webloader",
+            code: data.ok === false ? "WEBLOADER_FATAL" : "WEBLOADER_WARN",
+            message: errs[0] || "WebGL scene renderer reported capability failure",
+            detail: errs.length > 1 ? errs.join("\n") : JSON.stringify(data).slice(0, 1000),
+            wallpaperPath: settings.selectedPath,
+            wallpaperTitle: settings.selectedTitle,
+            wallpaperKind: settings.selectedKind,
+          })
+        }
+      }
+    }
+    window.addEventListener("message", onMessage)
+    return () => {
+      window.removeEventListener("message", onMessage)
+    }
+  }, [
+    useBuiltinSceneIframe,
+    settings.selectedPath,
+    settings.selectedTitle,
+    settings.selectedKind,
+  ])
+
+  // Proactively release previous WebGL2 GPU resources before unmounting or
+  // switching scenes so mobile/tablet browsers never leak GPU contexts.
+  useEffect(() => {
+    if (!builtinSceneIframeUrl) return
+    const iframeEl = sceneIframeRef.current
+    return () => {
+      try {
+        iframeEl?.contentWindow?.postMessage({ type: "mpw-release" }, "*")
+      } catch {
+        // ignore cross-frame teardown race
+      }
+      try {
+        if (iframeEl && iframeEl.src !== "about:blank") {
+          iframeEl.src = "about:blank"
+        }
+      } catch {
+        // ignore detached iframe
+      }
+    }
+  }, [builtinSceneIframeUrl])
+
+  // Smart 4K & codec-compatibility pipeline with persistent disk cache.
+  // Runs in background without blanking/flashing a preview image on frame 0!
   useEffect(() => {
     let cancelled = false
     let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -150,102 +277,51 @@ export function WallpaperBackdrop() {
       !settings.selectedPath ||
       (settings.selectedKind !== "video" && settings.selectedKind !== "scene")
     ) {
-      setResolvedVideoUrl(null)
+      setResolvedOverride(null)
       setTranscodeOverlay(null)
       return
     }
 
     const selPath = settings.selectedPath
     const selEntry = settings.selectedEntry
+    const selTitle = settings.selectedTitle
+    const selKind = settings.selectedKind
     const directUrl = buildWallpaperStreamUrl(selPath, selEntry)
 
-    if (settings.selectedKind === "scene") {
-      // Scene packages may embed a TEX video OR static main frame — probe checks
-      // if a video was carved; otherwise fall back smoothly to image rendering.
-      setResolvedVideoUrl(null)
-      setTranscodeOverlay(null)
-      void (async () => {
-        const probe = await probeWallpaperMedia(selPath, selEntry)
-        if (cancelled) return
-        if (!probe || probe.width === 0) {
-          return
-        }
-        if (probe.cachedReady && probe.cachedPath) {
-          setResolvedVideoUrl(buildWallpaperStreamUrl(probe.cachedPath, null))
-          return
-        }
-        if (probe.needsTranscode && probe.ffmpegAvailable) {
-          try {
-            const job = await transcodeWallpaper({
-              path: selPath,
-              entry: selEntry,
-              maxWidth: probe.recommendedMaxWidth,
-              fpsCap: probe.recommendedFpsCap,
-            })
-            if (cancelled) return
-            if (job.status === "ready" && job.path) {
-              setResolvedVideoUrl(buildWallpaperStreamUrl(job.path, null))
-              return
-            }
-            if (job.status === "running") {
-              setTranscodeOverlay({
-                key: job.key,
-                progress: job.progress,
-                reason: probe.reason,
-              })
-              const poll = async () => {
-                if (cancelled) return
-                const st = await fetchWallpaperTranscodeStatus(job.key)
-                if (cancelled || !st) return
-                if (st.status === "ready" && st.path) {
-                  setTranscodeOverlay(null)
-                  setResolvedVideoUrl(buildWallpaperStreamUrl(st.path, null))
-                  return
-                }
-                if (st.status === "running") {
-                  setTranscodeOverlay({
-                    key: job.key,
-                    progress: st.progress,
-                    reason: probe.reason,
-                  })
-                  pollTimer = setTimeout(() => void poll(), 1200)
-                } else {
-                  setTranscodeOverlay(null)
-                  setResolvedVideoUrl(directUrl)
-                }
-              }
-              pollTimer = setTimeout(() => void poll(), 1200)
-              return
-            }
-          } catch {
-            // fall through to direct stream
-          }
-        }
-        setResolvedVideoUrl(directUrl)
-      })()
-      return () => {
-        cancelled = true
-        if (pollTimer) clearTimeout(pollTimer)
+    const applyResolved = (url: string, fromCache: boolean, cachedDiskPath?: string | null) => {
+      if (cancelled) return
+      if (cachedDiskPath) {
+        setCachedResolvedVideoPath(
+          selPath,
+          selEntry,
+          settings.resMax,
+          settings.fpsCap,
+          cachedDiskPath
+        )
       }
+      setResolvedOverride({ sourceKey: mediaSourceKey, url, fromCache })
     }
 
-    // Video wallpaper: probe first -> 0ms cached MP4 if available -> else detached bg transcode or direct stream
     void (async () => {
       const probe = await probeWallpaperMedia(selPath, selEntry)
       if (cancelled) return
       if (!probe) {
         setTranscodeOverlay(null)
-        setResolvedVideoUrl(directUrl)
+        if (selKind === "video") applyResolved(directUrl, false)
         return
       }
-      if (probe.cachedReady && probe.cachedPath && probe.needsTranscode) {
+      if (selKind === "scene" && probe.width === 0) {
+        return
+      }
+      if (probe.cachedReady && probe.cachedPath && (selKind === "scene" || probe.needsTranscode)) {
         setTranscodeOverlay(null)
-        setResolvedVideoUrl(buildWallpaperStreamUrl(probe.cachedPath, null))
+        applyResolved(buildWallpaperStreamUrl(probe.cachedPath, null), true, probe.cachedPath)
         return
       }
       if (!probe.needsTranscode || !probe.ffmpegAvailable) {
         setTranscodeOverlay(null)
-        setResolvedVideoUrl(directUrl)
+        setCachedResolvedVideoPath(selPath, selEntry, settings.resMax, settings.fpsCap, null)
+        applyResolved(directUrl, false)
         return
       }
 
@@ -260,11 +336,10 @@ export function WallpaperBackdrop() {
         if (cancelled) return
         if (job.status === "ready" && job.path) {
           setTranscodeOverlay(null)
-          setResolvedVideoUrl(buildWallpaperStreamUrl(job.path, null))
+          applyResolved(buildWallpaperStreamUrl(job.path, null), true, job.path)
           return
         }
         if (job.status === "running") {
-          setResolvedVideoUrl(null)
           setTranscodeOverlay({
             key: job.key,
             progress: job.progress,
@@ -276,7 +351,7 @@ export function WallpaperBackdrop() {
             if (cancelled || !st) return
             if (st.status === "ready" && st.path) {
               setTranscodeOverlay(null)
-              setResolvedVideoUrl(buildWallpaperStreamUrl(st.path, null))
+              applyResolved(buildWallpaperStreamUrl(st.path, null), true, st.path)
               return
             }
             if (st.status === "running") {
@@ -287,19 +362,37 @@ export function WallpaperBackdrop() {
               })
               pollTimer = setTimeout(() => void poll(), 1200)
             } else {
-              // Fallback to direct playback if transcode failed
               setTranscodeOverlay(null)
-              setResolvedVideoUrl(directUrl)
+              if (st.error) {
+                reportWallpaperError({
+                  level: "error",
+                  source: "transcode",
+                  code: "TRANSCODE_FAILED",
+                  message: st.error,
+                  wallpaperPath: selPath,
+                  wallpaperTitle: selTitle,
+                  wallpaperKind: selKind,
+                })
+              }
+              applyResolved(directUrl, false)
             }
           }
           pollTimer = setTimeout(() => void poll(), 1200)
           return
         }
-      } catch {
-        // fallback to direct stream
+      } catch (err) {
+        reportWallpaperError({
+          level: "warn",
+          source: "transcode",
+          code: "TRANSCODE_REQUEST_ERROR",
+          message: err instanceof Error ? err.message : String(err),
+          wallpaperPath: selPath,
+          wallpaperTitle: selTitle,
+          wallpaperKind: selKind,
+        })
       }
       setTranscodeOverlay(null)
-      setResolvedVideoUrl(directUrl)
+      applyResolved(directUrl, false)
     })()
 
     return () => {
@@ -309,13 +402,22 @@ export function WallpaperBackdrop() {
   }, [
     nativeActive,
     useBuiltinSceneIframe,
+    mediaSourceKey,
     settings.selectedPath,
     settings.selectedKind,
     settings.selectedEntry,
+    settings.selectedTitle,
     settings.autoDownscale4k,
     settings.resMax,
     settings.fpsCap,
   ])
+
+  const activeVideoState =
+    resolvedOverride && resolvedOverride.sourceKey === mediaSourceKey
+      ? { url: resolvedOverride.url, fromCache: resolvedOverride.fromCache }
+      : immediateVideoUrl
+
+  const resolvedVideoUrl = activeVideoState?.url ?? null
 
   // Forward audio mute/volume updates into built-in MIT WebGL scene renderer iframe
   useEffect(() => {
@@ -445,24 +547,8 @@ export function WallpaperBackdrop() {
     settings.selectedId,
   ])
 
-  const nowPlayingProps = useMemo(() => {
-    if (!host.nowPlaying) return null
-    const extra = host.nowPlaying.meta.inject?.() ?? {}
-    return { t: host.translate, ...extra }
-  }, [host.nowPlaying, host.translate])
-
-  // External plugin mode dock (also active when scene.json auto-routes to WebGL)
-  if (externalActive) {
-    const NowPlayingComp = host.nowPlaying?.Component ?? null
-    if (!NowPlayingComp || !nowPlayingProps) return null
-    return (
-      <div className="codeg-mpw-now-playing-dock" data-codeg-mpw-np="1">
-        <NowPlayingComp {...nowPlayingProps} />
-      </div>
-    )
-  }
-
-  if (!nativeActive) return null
+  // External plugin mode: Now Playing card intentionally omitted in this build.
+  if (externalActive || !nativeActive) return null
 
   const mediaTransform = [
     `scale(${settings.zoom})`,
@@ -488,22 +574,11 @@ export function WallpaperBackdrop() {
     transformOrigin: "center center",
   }
 
-  const posterUrl = settings.selectedPath
-    ? buildWallpaperThumbUrl(
-        settings.selectedPath,
-        settings.selectedPreviewEntry ?? null
-      )
-    : null
-
+  // Only render <img> for actual image wallpapers (never flash preview thumbs for video/scene!)
   const imageStreamUrl =
     settings.selectedPath && settings.selectedKind === "image"
       ? buildWallpaperStreamUrl(settings.selectedPath, settings.selectedEntry)
-      : settings.selectedPath && settings.selectedKind === "scene" && !resolvedVideoUrl
-        ? buildWallpaperThumbUrl(
-            settings.selectedPath,
-            settings.selectedPreviewEntry ?? null
-          )
-        : null
+      : null
 
   const audioUrl =
     settings.selectedPath && settings.activeAudioEntry
@@ -515,20 +590,6 @@ export function WallpaperBackdrop() {
       ? buildWallpaperWebUrl(settings.selectedWebUrl)
       : null
 
-  const builtinSceneIframeUrl = useMemo(() => {
-    if (!useBuiltinSceneIframe || !settings.selectedPath) return null
-    const rawPkgUrl = buildWallpaperStreamUrl(settings.selectedPath, null)
-    const params = new URLSearchParams({
-      embed: "1",
-      noui: "1",
-      pkgurl: rawPkgUrl,
-    })
-    if (settings.muted) {
-      params.set("audio", "0")
-    }
-    return `/webloader/?${params.toString()}`
-  }, [useBuiltinSceneIframe, settings.selectedPath, settings.muted])
-
   return (
     <>
       <div
@@ -536,31 +597,46 @@ export function WallpaperBackdrop() {
         data-codeg-native-wallpaper="1"
         className="pointer-events-none fixed inset-0 -z-10 overflow-hidden select-none bg-background"
       >
-        {/* Instant poster while 4K background transcode runs (prevents blank screen!) */}
-        {(settings.selectedKind === "video" || settings.selectedKind === "scene") &&
-        !resolvedVideoUrl &&
-        posterUrl ? (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img
-            src={posterUrl}
-            alt=""
-            draggable={false}
-            className="h-full w-full transition-[filter,transform] duration-200"
-            style={mediaStyle}
-          />
-        ) : null}
-
         {resolvedVideoUrl ? (
           <video
             ref={videoRef}
             key={resolvedVideoUrl}
             src={resolvedVideoUrl}
-            poster={posterUrl ?? undefined}
             autoPlay
             loop
             playsInline
             disablePictureInPicture
             muted={settings.muted}
+            onError={(e) => {
+              const directUrl = settings.selectedPath
+                ? buildWallpaperStreamUrl(settings.selectedPath, settings.selectedEntry)
+                : null
+              if (activeVideoState?.fromCache && settings.selectedPath && directUrl && resolvedVideoUrl !== directUrl) {
+                setCachedResolvedVideoPath(
+                  settings.selectedPath,
+                  settings.selectedEntry,
+                  settings.resMax,
+                  settings.fpsCap,
+                  null
+                )
+                setResolvedOverride({
+                  sourceKey: mediaSourceKey,
+                  url: directUrl,
+                  fromCache: false,
+                })
+                return
+              }
+              const mediaErr = (e.currentTarget as HTMLVideoElement).error
+              reportWallpaperError({
+                level: "error",
+                source: "video",
+                code: mediaErr ? `MEDIA_ERR_${mediaErr.code}` : "VIDEO_PLAYBACK_ERROR",
+                message: mediaErr?.message || "Failed to decode or stream video wallpaper",
+                wallpaperPath: settings.selectedPath,
+                wallpaperTitle: settings.selectedTitle,
+                wallpaperKind: settings.selectedKind,
+              })
+            }}
             className="h-full w-full transition-[filter,transform] duration-200"
             style={mediaStyle}
           />
@@ -573,6 +649,17 @@ export function WallpaperBackdrop() {
             src={imageStreamUrl}
             alt=""
             draggable={false}
+            onError={() => {
+              reportWallpaperError({
+                level: "error",
+                source: "backdrop",
+                code: "IMAGE_LOAD_ERROR",
+                message: "Failed to load image wallpaper",
+                wallpaperPath: settings.selectedPath,
+                wallpaperTitle: settings.selectedTitle,
+                wallpaperKind: settings.selectedKind,
+              })
+            }}
             className="h-full w-full transition-[filter,transform] duration-200"
             style={mediaStyle}
           />

@@ -20,7 +20,12 @@ fn materialize_video_source(
 
     if ext == "mpkg" || ext == "pkg" {
         if let Some(entry_name) = entry.filter(|s| !s.trim().is_empty()) {
-            if !entry_name.eq_ignore_ascii_case("scene.pkg") && !entry_name.ends_with("/scene.pkg") {
+            let lower_entry = entry_name.to_ascii_lowercase();
+            if lower_entry != "scene.pkg"
+                && !lower_entry.ends_with("/scene.pkg")
+                && lower_entry != "scene.json"
+                && !lower_entry.ends_with("/scene.json")
+            {
                 let cache_dir = scene_cache_dir(data_dir);
                 let _ = std::fs::create_dir_all(&cache_dir);
                 let e_ext = ext_lower(entry_name);
@@ -170,8 +175,26 @@ fn evaluate_browser_compatibility(
     (true, "Direct browser playback supported".to_string())
 }
 
-async fn run_ffprobe(src: &Path) -> (u32, u32, f32, f64, String, String, String, String) {
-    let v_out = tokio::process::Command::new("ffprobe")
+#[derive(Debug, Clone)]
+struct ProbeMediaMeta {
+    width: u32,
+    height: u32,
+    fps: f32,
+    duration_sec: f64,
+    video_codec: String,
+    video_profile: String,
+    audio_codec: String,
+    container: String,
+}
+
+fn probe_meta_cache() -> &'static Mutex<HashMap<String, ProbeMediaMeta>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, ProbeMediaMeta>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+async fn run_ffprobe(src: &Path) -> ProbeMediaMeta {
+    let mut v_cmd = tokio::process::Command::new("ffprobe");
+    v_cmd
         .args([
             "-v",
             "error",
@@ -184,11 +207,10 @@ async fn run_ffprobe(src: &Path) -> (u32, u32, f32, f64, String, String, String,
             "-of",
             "default=noprint_wrappers=1",
         ])
-        .arg(src)
-        .output()
-        .await;
+        .arg(src);
 
-    let a_out = tokio::process::Command::new("ffprobe")
+    let mut a_cmd = tokio::process::Command::new("ffprobe");
+    a_cmd
         .args([
             "-v",
             "error",
@@ -199,9 +221,9 @@ async fn run_ffprobe(src: &Path) -> (u32, u32, f32, f64, String, String, String,
             "-of",
             "default=noprint_wrappers=1",
         ])
-        .arg(src)
-        .output()
-        .await;
+        .arg(src);
+
+    let (v_out, a_out) = tokio::join!(v_cmd.output(), a_cmd.output());
 
     let v_map = v_out
         .ok()
@@ -240,7 +262,7 @@ async fn run_ffprobe(src: &Path) -> (u32, u32, f32, f64, String, String, String,
     let container = v_map.get("format_name").cloned().unwrap_or_default();
     let audio_codec = a_map.get("codec_name").cloned().unwrap_or_default();
 
-    (
+    ProbeMediaMeta {
         width,
         height,
         fps,
@@ -249,7 +271,7 @@ async fn run_ffprobe(src: &Path) -> (u32, u32, f32, f64, String, String, String,
         video_profile,
         audio_codec,
         container,
-    )
+    }
 }
 
 pub async fn wallpaper_probe(
@@ -289,12 +311,47 @@ pub async fn wallpaper_probe(
         return (StatusCode::NOT_FOUND, "Unable to locate wallpaper media source").into_response();
     };
 
-    let (width, height, fps, duration_sec, video_codec, video_profile, audio_codec, container) =
-        if ffprobe_avail {
-            run_ffprobe(&src_file).await
-        } else {
-            (0, 0, 0.0, 0.0, String::new(), String::new(), String::new(), ext_lower(&src_file.to_string_lossy()))
-        };
+    let cached_meta = probe_meta_cache()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&sig).cloned());
+
+    let meta = if let Some(hit) = cached_meta {
+        hit
+    } else if ffprobe_avail {
+        let probed = run_ffprobe(&src_file).await;
+        if probed.width > 0 {
+            if let Ok(mut map) = probe_meta_cache().lock() {
+                if map.len() >= 128 {
+                    map.clear();
+                }
+                map.insert(sig.clone(), probed.clone());
+            }
+        }
+        probed
+    } else {
+        ProbeMediaMeta {
+            width: 0,
+            height: 0,
+            fps: 0.0,
+            duration_sec: 0.0,
+            video_codec: String::new(),
+            video_profile: String::new(),
+            audio_codec: String::new(),
+            container: ext_lower(&src_file.to_string_lossy()),
+        }
+    };
+
+    let ProbeMediaMeta {
+        width,
+        height,
+        fps,
+        duration_sec,
+        video_codec,
+        video_profile,
+        audio_codec,
+        container,
+    } = meta;
 
     let (browser_playable, compat_reason) =
         evaluate_browser_compatibility(&video_codec, &video_profile, &audio_codec, &container);

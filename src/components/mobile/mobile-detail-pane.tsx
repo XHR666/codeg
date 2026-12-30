@@ -6,10 +6,11 @@ import { useTranslations } from "next-intl"
 
 import { MOBILE_ICON, MOBILE_ICON_BUTTON } from "./mobile-metrics"
 
-/** A screen shown beside its tab's list: the list can be put away. */
+/** A screen shown beside its tab's list: the list can be put away unless `locked` (e.g. Settings). */
 export interface MobileDetailPane {
   listHidden: boolean
   toggleList: () => void
+  locked?: boolean
 }
 
 const MobileDetailPaneContext = createContext<MobileDetailPane | null>(null)
@@ -23,9 +24,11 @@ export function useMobileDetailPane(): MobileDetailPane | null {
   return useContext(MobileDetailPaneContext)
 }
 
-/** Shows or hides the list beside the screen — where a phone's ← is. */
+/** Shows or hides the list beside the screen — where a phone's ← is.
+ *  When `pane.locked` is true (Settings), renders nothing so the left sidebar stays permanently open. */
 export function MobileListToggle({ pane }: { pane: MobileDetailPane }) {
   const t = useTranslations("Mobile.split")
+  if (pane.locked) return null
   const Icon = pane.listHidden ? PanelLeftOpen : PanelLeftClose
   return (
     <button

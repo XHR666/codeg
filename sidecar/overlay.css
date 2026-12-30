@@ -364,11 +364,9 @@ html[data-mpw-active="1"][data-mpw-float="1"] .sidebar-island {
   cursor: pointer;
 }
 
-/* Now Playing compact dock slot */
-.codeg-mpw-now-playing-dock {
-  position: fixed;
-  right: 16px;
-  bottom: 44px;
-  z-index: 40;
-  max-width: 300px;
+/* Now Playing card intentionally suppressed in this Rust build */
+.codeg-mpw-now-playing-dock,
+[data-codeg-mpw-np],
+#mpw-now-playing {
+  display: none !important;
 }

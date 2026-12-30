@@ -2,6 +2,7 @@ import type { ComponentType } from "react"
 import {
   Bot,
   Bubbles,
+  Cable,
   Compass,
   FileSpreadsheet,
   GitBranch,
@@ -54,6 +55,7 @@ export type SettingsNavLabelKey =
   | "chat_channels"
   | "system"
   | "remote_access"
+  | "connections"
   | "logs"
 
 export interface SettingsCatalogEntry {
@@ -182,18 +184,25 @@ export const SETTINGS_CATALOG = [
     phone: { group: "system", order: 1 },
   },
   {
+    id: "connections",
+    href: "/settings/connections",
+    labelKey: "connections",
+    icon: Cable,
+    phone: { group: "system", order: 2 },
+  },
+  {
     id: "logs",
     href: "/settings/logs",
     labelKey: "logs",
     icon: FileSpreadsheet,
-    phone: { group: "system", order: 3 },
+    phone: { group: "system", order: 4 },
   },
   {
     id: "system",
     href: "/settings/system",
     labelKey: "system",
     icon: Settings,
-    phone: { group: "system", order: 2 },
+    phone: { group: "system", order: 3 },
   },
 ] as const satisfies readonly SettingsCatalogEntry[]
 

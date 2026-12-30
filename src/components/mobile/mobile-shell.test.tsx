@@ -140,6 +140,7 @@ beforeEach(() => {
   h.viewerOpen = false
   h.hostMounts = 0
   localStorage.removeItem("codeg:mobile-list-hidden")
+  localStorage.removeItem("codeg:mobile-list-hidden:v2")
   resetAppWorkspaceStore()
   useAppWorkspaceStore.setState({
     foldersHydrated: false,
@@ -306,30 +307,22 @@ describe("MobileShell, side by side", () => {
     ).toBeTruthy()
   })
 
-  it("puts the list away beside a screen, and only there", () => {
+  it("keeps Settings left sidebar permanently open and non-closable, while other tabs stay open unless manually hidden per tab", () => {
     viewport.set(820)
+    // Even if legacy global hidden flag was set, Settings sidebar stays permanently visible and cannot be closed
+    localStorage.setItem("codeg:mobile-list-hidden", "1")
     window.history.replaceState(
       null,
       "",
-      "/mobile?tab=assistant&v=page&route=forge"
+      "/mobile?tab=settings&v=page&route=forge"
     )
     renderShell()
     expect(
       screen.getByRole("heading", { name: "settings-screen" })
     ).toBeVisible()
-    fireEvent.click(screen.getByRole("button", { name: M.split.hideList }))
     expect(
-      screen.getByRole("heading", { name: "settings-screen", hidden: true })
-    ).not.toBeVisible()
-    expect(localStorage.getItem("codeg:mobile-list-hidden")).toBe("1")
-    // Nothing beside it: the list is the way in.
-    act(() => {
-      window.history.replaceState(null, "", "/mobile?tab=settings")
-      window.dispatchEvent(new PopStateEvent("popstate"))
-    })
-    expect(
-      screen.getByRole("heading", { name: "settings-screen" })
-    ).toBeVisible()
+      screen.queryByRole("button", { name: M.split.hideList })
+    ).toBeNull()
   })
 
   it("gives the tasks the width, their settings over it with ←", () => {

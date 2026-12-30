@@ -35,6 +35,12 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInstallerManager } from "./installer.mjs";
 import { createCloudflareManager } from "./cloudflare.mjs";
 import { createWebloaderHandler } from "./webloader.mjs";
+import { createWallpaperLogStore } from "./wallpaper-logs.mjs";
+import { createAdbConnectionsManager } from "./adb-connections.mjs";
+import {
+  bindSourceConversationMembers,
+  buildMemberTurnPrompt,
+} from "./group-collab.mjs";
 import {
   probeOpenCodeAuth,
   queryLocalMonthlyTokenSpend,
@@ -1446,6 +1452,12 @@ async function handleGroupsAPI(req, res, pathname) {
       }
 
       const injectPromptOnCreate = body.injectPrompt === true;
+      const reuseSourceSession = body.reuseSourceSession !== false;
+      const boundMembers = bindSourceConversationMembers(
+        members,
+        sourceMeta,
+        reuseSourceSession
+      );
       const nowIso = new Date().toISOString();
       const group = {
         id: `grp_${crypto.randomBytes(6).toString("hex")}`,
@@ -1459,9 +1471,10 @@ async function handleGroupsAPI(req, res, pathname) {
             ? body.collabPrompt.trim()
             : DEFAULT_COLLAB_PROMPT,
         promptInjected: injectPromptOnCreate,
+        reuseSourceSession,
         sourceConversation: sourceMeta,
         seedContext: seedSummary,
-        members,
+        members: boundMembers,
         messages: seedMessages,
         createdAt: nowIso,
         updatedAt: nowIso,
@@ -1627,6 +1640,9 @@ async function handleGroupsAPI(req, res, pathname) {
         group.collabPrompt = body.collabPrompt.trim();
       }
       group.promptInjected = true;
+      for (const m of group.members || []) {
+        m.promptInjectedApplied = false;
+      }
       group.messages.push({
         id: `sys_${crypto.randomBytes(4).toString("hex")}`,
         role: "system",
@@ -1720,26 +1736,26 @@ async function handleGroupsAPI(req, res, pathname) {
           createdAt: new Date().toISOString(),
         });
 
-        const promptParts = [];
-        if (!member.conversationId && group.promptInjected !== false) {
-          promptParts.push(`=== 多智能体群组协作协议 ===\n${group.collabPrompt || DEFAULT_COLLAB_PROMPT}`);
-          promptParts.push(`=== 你的身份与房间成员 ===\n你是：${member.displayName} (${member.agentType})${member.rolePrompt ? `\n你的专属职责：${member.rolePrompt}` : ""}\n本群成员：\n${rosterLine}`);
+        const built = buildMemberTurnPrompt({
+          group,
+          member,
+          routing,
+          recentTranscript,
+          rosterLine,
+          defaultCollabPrompt: DEFAULT_COLLAB_PROMPT,
+        });
+        if (built.markPromptInjectedApplied) {
+          member.promptInjectedApplied = true;
         }
-        if (!member.conversationId && group.seedContext) {
-          promptParts.push(`=== 从原会话导入的背景上下文 ===\n${group.seedContext}`);
+        if (built.markSeedContextApplied) {
+          member.seedContextApplied = true;
         }
-        promptParts.push(`=== 群组最近对话记录 ===\n${recentTranscript}`);
-        promptParts.push(
-          routing.isBroadcast
-            ? `=== 当前指示 ===\n用户向全员（${routing.mentions.length ? "@所有人" : "全体默认可见"}）发出了上述最新消息，请从「${member.displayName}」的视角简洁回复。`
-            : `=== 当前指示 ===\n用户专门 @ 了 ${routing.mentions.join("、")}（包含你），请重点针对上述最新消息回复。`
-        );
 
         dispatchJobs.push({
           groupId: group.id,
           member: { ...member },
           placeholderMsgId: placeholderId,
-          promptText: promptParts.join("\n\n"),
+          promptText: built.promptText,
           workingDir: group.workingDir,
           folderId: group.folderId,
           groupTitle: group.title,
@@ -1904,6 +1920,14 @@ async function main() {
   cloudflare.restoreOnStartup();
 
   const webloader = createWebloaderHandler({ rootDir: BUILTIN_RENDERER_DIR });
+  const wallpaperLogs = createWallpaperLogStore({ dataDir: CODEG_DATA_DIR });
+  const adbConnections = createAdbConnectionsManager({
+    dataDir: CODEG_DATA_DIR,
+    readJsonSafe,
+    writeJsonAtomic,
+    sendJson,
+    readRequestBody,
+  });
 
   const server = http.createServer((req, res) => {
     let urlObj;
@@ -2037,6 +2061,32 @@ async function main() {
       return;
     }
 
+    if (
+      pathname === "/api/custom/wallpaper-logs" ||
+      pathname.startsWith("/api/custom/wallpaper-logs/")
+    ) {
+      void wallpaperLogs
+        .handleRequest(req, res, pathname, urlObj, { sendJson, readRequestBody })
+        .then((handled) => {
+          if (!handled && !res.headersSent) {
+            sendJson(res, 404, { ok: false, error: "Unknown wallpaper-logs endpoint" });
+          }
+        });
+      return;
+    }
+
+    if (
+      pathname.startsWith("/api/custom/adb/") ||
+      pathname.startsWith("/api/custom/connections/")
+    ) {
+      void adbConnections.handleRequest(req, res, pathname, urlObj).then((handled) => {
+        if (!handled && !res.headersSent) {
+          sendJson(res, 404, { ok: false, error: "Unknown connections endpoint" });
+        }
+      });
+      return;
+    }
+
     if (pathname.startsWith("/api/custom/installer/")) {
       void installer.handleRequest(req, res, pathname).then((handled) => {
         if (!handled && !res.headersSent) {
@@ -2123,6 +2173,7 @@ async function main() {
   const shutdown = (sig) => {
     console.log(`[codeg-plugins] Received ${sig}, shutting down...`);
     void cloudflare.stopTunnel();
+    adbConnections.dispose();
     while (routeDisposers.length) {
       try { routeDisposers.pop()(); } catch {}
     }

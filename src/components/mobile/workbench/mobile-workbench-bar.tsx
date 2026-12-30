@@ -62,7 +62,7 @@ export function MobileWorkbenchBar({
       <div
         className={cn(
           "flex min-w-0 flex-1 items-center overflow-hidden",
-          !onBack && MOBILE_HEADER_TITLE_START
+          (!onBack || pane?.locked) && MOBILE_HEADER_TITLE_START
         )}
       >
         <WorkbenchTitleBackHidden>{title}</WorkbenchTitleBackHidden>

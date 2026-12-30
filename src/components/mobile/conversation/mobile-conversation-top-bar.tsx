@@ -14,9 +14,11 @@ import {
   RotateCcw,
   SquarePen,
   Trash2,
+  Users,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { GroupChatStudioDialog } from "@/components/chat/group-chat-studio-dialog"
 
 import {
   AlertDialog,
@@ -96,6 +98,8 @@ export function MobileConversationTopBar({
   onFilesPinnedChange?: (pinned: boolean) => void
 }) {
   const t = useTranslations("Mobile.conversation")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   const nav = useMobileNavigator()
   const id = tab.conversationId
   const summary = useAppWorkspaceStore((s) =>
@@ -124,6 +128,7 @@ export function MobileConversationTopBar({
   )
 
   const [sheetOpen, setSheetOpen] = useState(false)
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false)
   // Mounted from the first time it is asked for: until then nothing here
   // reads the panel or the terminals.
   const [filesMounted, setFilesMounted] = useState(false)
@@ -159,6 +164,12 @@ export function MobileConversationTopBar({
                   ? { v: "new", folderId: null, chat: true }
                   : { v: "new", folderId: tab.folderId, chat: false }
               ),
+          },
+          {
+            key: "group-collab",
+            label: isZh ? "拉其他智能体协作" : "Invite Agents to Collaborate",
+            icon: Users,
+            onSelect: () => setGroupDialogOpen(true),
           },
           {
             key: "rename",
@@ -265,6 +276,17 @@ export function MobileConversationTopBar({
           // A draft has them too: its folder's files and changes, and a
           // "⋯" that has nothing to act on until its first message.
           <>
+            {id != null ? (
+              <button
+                type="button"
+                aria-label={isZh ? "拉其他智能体协作" : "Invite Agents to Collaborate"}
+                title={isZh ? "基于当前会话拉入多智能体协作" : "Multi-agent collaboration"}
+                className={ICON_BUTTON}
+                onClick={() => setGroupDialogOpen(true)}
+              >
+                <Users className="size-5" aria-hidden />
+              </button>
+            ) : null}
             <button
               type="button"
               aria-label={t("files")}
@@ -365,6 +387,22 @@ export function MobileConversationTopBar({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {groupDialogOpen && id != null ? (
+        <GroupChatStudioDialog
+          open={groupDialogOpen}
+          onOpenChange={setGroupDialogOpen}
+          workingDir={workingDir ?? undefined}
+          folderId={summary?.folder_id ?? tab.folderId}
+          defaultAgent={summary?.agent_type ?? tab.agentType}
+          sourceConversation={{
+            folderConversationId: id,
+            agentType: summary?.agent_type ?? tab.agentType,
+            title: rawTitle ?? title,
+            workingDir: workingDir ?? undefined,
+            folderId: summary?.folder_id ?? tab.folderId,
+          }}
+        />
+      ) : null}
     </>
   )
 }

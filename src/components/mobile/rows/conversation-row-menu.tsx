@@ -9,9 +9,11 @@ import {
   PinOff,
   RotateCcw,
   Trash2,
+  Users,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { GroupChatStudioDialog } from "@/components/chat/group-chat-studio-dialog"
 
 import {
   AlertDialog,
@@ -57,6 +59,8 @@ export function ConversationRowMenu({
 }) {
   const t = useTranslations("Mobile")
   const tCard = useTranslations("Folder.conversationCard")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   const { push } = useMobileNavActions()
   const updateConversationLocal = useAppWorkspaceStore(
     (s) => s.updateConversationLocal
@@ -69,6 +73,7 @@ export function ConversationRowMenu({
   const [shown, setShown] = useState<ConversationRowData | null>(row)
   if (row !== null && row !== shown) setShown(row)
   const [deleting, setDeleting] = useState<ConversationRowData | null>(null)
+  const [collabRow, setCollabRow] = useState<ConversationRowData | null>(null)
 
   const markRead = async (target: ConversationRowData) => {
     const item = useInboxStore
@@ -122,6 +127,12 @@ export function ConversationRowMenu({
           label: t("conversations.open"),
           icon: ExternalLink,
           onSelect: () => push({ v: "conv", id: shown.id }),
+        },
+        {
+          key: "group-collab",
+          label: isZh ? "拉其他智能体协作" : "Invite Agents to Collaborate",
+          icon: Users,
+          onSelect: () => setCollabRow(shown),
         },
         ...(shown.unread && shown.turnEndedAt != null
           ? [
@@ -197,6 +208,22 @@ export function ConversationRowMenu({
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+      {collabRow ? (
+        <GroupChatStudioDialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setCollabRow(null)
+          }}
+          folderId={collabRow.folderId}
+          defaultAgent={collabRow.agentType}
+          sourceConversation={{
+            folderConversationId: collabRow.id,
+            agentType: collabRow.agentType,
+            title: collabRow.title ?? undefined,
+            folderId: collabRow.folderId,
+          }}
+        />
+      ) : null}
     </>
   )
 }

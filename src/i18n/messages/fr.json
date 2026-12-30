@@ -66,7 +66,8 @@
       "quick_messages": "Messages rapides",
       "voice": "Saisie vocale",
       "logs": "Journaux d'exécution",
-      "wallpaper": "Moteur de fonds"
+      "wallpaper": "Moteur de fonds",
+      "connections": "Connexions et appareils"
     }
   },
   "AppearanceSettings": {

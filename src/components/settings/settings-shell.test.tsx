@@ -54,6 +54,7 @@ describe("settingsNavItemsFor", () => {
       "/settings/version-control",
       "/settings/chat-channels",
       "/settings/remote-access",
+      "/settings/connections",
       "/settings/logs",
       "/settings/system",
     ])
@@ -167,6 +168,10 @@ describe("SettingsShell", () => {
           name: enMessages.SettingsShell.nav.appearance,
         })
       ).toHaveAttribute("aria-current", "page")
+      // Settings desktop left sidebar stays permanently open and cannot be collapsed
+      expect(
+        screen.queryByRole("button", { name: /collapse sidebar/i })
+      ).toBeNull()
       unmount()
     }
   })

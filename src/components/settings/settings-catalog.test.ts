@@ -86,7 +86,12 @@ describe("settings catalog", () => {
       "computer-use",
       "voice",
     ])
-    expect(ids("system")).toEqual(["remote-access", "system", "logs"])
+    expect(ids("system")).toEqual([
+      "remote-access",
+      "connections",
+      "system",
+      "logs",
+    ])
   })
 
   it("leaves only the keyboard shortcuts off the phone", () => {

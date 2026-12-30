@@ -12,7 +12,10 @@ import { useLocale } from "next-intl"
 import {
   AlertCircle,
   Bookmark,
+  Bug,
   Check,
+  Copy,
+  Download,
   Film,
   FolderPlus,
   Globe,
@@ -63,6 +66,7 @@ import {
   getClientWebToken,
   getWallpaperStoreSnapshot,
   loadWallpaperSettings,
+  reportWallpaperError,
   subscribeWallpaperStore,
   updateWallpaperSettings,
 } from "@/lib/wallpaper-store"
@@ -76,6 +80,53 @@ import {
 import { cn } from "@/lib/utils"
 
 type TabId = "library" | "visuals" | "frosted" | "presets" | "engine"
+
+interface WallpaperErrorLogEntry {
+  id: string
+  level: "error" | "warn" | "info"
+  source: string
+  code: string
+  message: string
+  detail?: string
+  wallpaperPath?: string
+  wallpaperTitle?: string
+  wallpaperKind?: string
+  count: number
+  createdAt: string
+  lastSeenAt: string
+}
+
+interface WallpaperErrorLogSnapshot {
+  count: number
+  maxEntries: number
+  diskBytes: number
+  maxDiskBytes: number
+  entries: WallpaperErrorLogEntry[]
+}
+
+async function copyAbsolutePath(absPath: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(absPath)
+      return true
+    }
+  } catch {
+    // fallback below
+  }
+  try {
+    const ta = document.createElement("textarea")
+    ta.value = absPath
+    ta.style.position = "fixed"
+    ta.style.opacity = "0"
+    document.body.appendChild(ta)
+    ta.select()
+    const ok = document.execCommand("copy")
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 B"
@@ -332,7 +383,67 @@ export function WallpaperEngineEmbedded() {
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [presetName, setPresetName] = useState("")
   const [externalAvailable, setExternalAvailable] = useState<boolean | null>(null)
+  const [errorLogs, setErrorLogs] = useState<WallpaperErrorLogSnapshot | null>(null)
+  const [loadingLogs, setLoadingLogs] = useState(false)
+  const [copiedItemId, setCopiedItemId] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const loadErrorLogs = useCallback(async () => {
+    setLoadingLogs(true)
+    try {
+      const res = await fetch("/api/custom/wallpaper-logs", { cache: "no-store" })
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.ok) {
+        setErrorLogs({
+          count: Number(data.count || 0),
+          maxEntries: Number(data.maxEntries || 200),
+          diskBytes: Number(data.diskBytes || 0),
+          maxDiskBytes: Number(data.maxDiskBytes || 262144),
+          entries: Array.isArray(data.entries) ? data.entries : [],
+        })
+      }
+    } catch {
+      // ignore if sidecar unavailable
+    } finally {
+      setLoadingLogs(false)
+    }
+  }, [])
+
+  const handleClearErrorLogs = async () => {
+    try {
+      const res = await fetch("/api/custom/wallpaper-logs", { method: "DELETE" })
+      if (res.ok) {
+        await loadErrorLogs()
+        toast.success(isZh ? "已清空壁纸诊断日志" : "Cleared wallpaper error logs")
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const handleManualReportSnapshot = async () => {
+    reportWallpaperError({
+      level: "warn",
+      source: "manual",
+      code: "USER_REPORTED_RENDER_ISSUE",
+      message: isZh
+        ? "用户手动上报当前壁纸渲染/显示异常快照"
+        : "User manually reported active wallpaper rendering issue",
+      detail: JSON.stringify({
+        engineMode: settings.engineMode,
+        selectedKind: settings.selectedKind,
+        selectedEntry: settings.selectedEntry,
+        resMax: settings.resMax,
+        fpsCap: settings.fpsCap,
+        blurUnified: settings.blurUnified,
+      }),
+      wallpaperPath: settings.selectedPath,
+      wallpaperTitle: settings.selectedTitle,
+      wallpaperKind: settings.selectedKind,
+    })
+    setTimeout(() => void loadErrorLogs(), 250)
+    toast.success(isZh ? "已记录当前壁纸异常快照到诊断日志" : "Recorded diagnostic snapshot")
+  }
 
   useEffect(() => {
     void loadWallpaperSettings(true)
@@ -377,8 +488,16 @@ export function WallpaperEngineEmbedded() {
     if (store.loaded && settings.engineMode === "native") {
       void runScan(settings.directories.length ? settings.directories : undefined)
       void loadCacheStats()
+      void loadErrorLogs()
     }
-  }, [store.loaded, settings.engineMode, settings.directories, runScan, loadCacheStats])
+  }, [
+    store.loaded,
+    settings.engineMode,
+    settings.directories,
+    runScan,
+    loadCacheStats,
+    loadErrorLogs,
+  ])
 
   useEffect(() => {
     let cancelled = false
@@ -734,7 +853,18 @@ export function WallpaperEngineEmbedded() {
     { id: "visuals", label: isZh ? "画面与转码" : "Playback & 4K", icon: Sliders },
     { id: "frosted", label: isZh ? "界面统一与磨砂" : "Unify & Glass", icon: Layers },
     { id: "presets", label: isZh ? "预设与轮播" : "Presets", icon: Bookmark },
-    { id: "engine", label: isZh ? "引擎模式" : "Engine", icon: Plug },
+    {
+      id: "engine",
+      label:
+        errorLogs && errorLogs.count > 0
+          ? isZh
+            ? `引擎与日志 (${errorLogs.count})`
+            : `Engine & Logs (${errorLogs.count})`
+          : isZh
+            ? "引擎与日志"
+            : "Engine & Logs",
+      icon: Plug,
+    },
   ]
 
   if (settings.engineMode === "external") {
@@ -838,6 +968,7 @@ export function WallpaperEngineEmbedded() {
               onClick={() => {
                 setActiveTab(tab.id)
                 if (tab.id === "visuals") void loadCacheStats()
+                if (tab.id === "engine") void loadErrorLogs()
               }}
               className={cn(
                 "inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors",
@@ -1155,23 +1286,63 @@ export function WallpaperEngineEmbedded() {
                           </Button>
                         ) : null}
 
-                        {item.managed ? (
+                        <div className="ml-auto flex items-center gap-1">
                           <Button
                             type="button"
                             size="xs"
                             variant="outline"
-                            disabled={deletingId === item.id}
-                            onClick={() => void handleDeleteItem(item)}
-                            className="ml-auto text-destructive hover:bg-destructive/10"
-                            title={isZh ? "删除已上传壁纸" : "Delete managed file"}
+                            onClick={async () => {
+                              const ok = await copyAbsolutePath(item.path)
+                              if (ok) {
+                                setCopiedItemId(item.id)
+                                setTimeout(() => {
+                                  setCopiedItemId((cur) => (cur === item.id ? null : cur))
+                                }, 1500)
+                                toast.success(
+                                  isZh ? "已复制壁纸绝对路径" : "Copied absolute path",
+                                  { description: item.path }
+                                )
+                              } else {
+                                toast.error(isZh ? "复制失败" : "Copy failed")
+                              }
+                            }}
+                            title={
+                              isZh
+                                ? `复制绝对路径：${item.path}`
+                                : `Copy absolute path: ${item.path}`
+                            }
+                            aria-label={
+                              isZh
+                                ? `复制 ${item.title} 的绝对路径`
+                                : `Copy absolute path for ${item.title}`
+                            }
                           >
-                            {deletingId === item.id ? (
-                              <Loader2 className="size-3 animate-spin" />
+                            {copiedItemId === item.id ? (
+                              <Check className="mr-1 size-3 text-emerald-600" />
                             ) : (
-                              <Trash2 className="size-3" />
+                              <Copy className="mr-1 size-3" />
                             )}
+                            {isZh ? "复制路径" : "Path"}
                           </Button>
-                        ) : null}
+
+                          {item.managed ? (
+                            <Button
+                              type="button"
+                              size="xs"
+                              variant="outline"
+                              disabled={deletingId === item.id}
+                              onClick={() => void handleDeleteItem(item)}
+                              className="text-destructive hover:bg-destructive/10"
+                              title={isZh ? "删除已上传壁纸" : "Delete managed file"}
+                            >
+                              {deletingId === item.id ? (
+                                <Loader2 className="size-3 animate-spin" />
+                              ) : (
+                                <Trash2 className="size-3" />
+                              )}
+                            </Button>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   </div>
@@ -2099,6 +2270,137 @@ export function WallpaperEngineEmbedded() {
                 {isZh ? "切换到外部插件模式" : "Switch to External Plugin"}
               </Button>
             ) : null}
+          </div>
+
+          {/* Bounded Wallpaper Diagnostic & Error Log Panel */}
+          <div className="space-y-3 rounded-lg border border-border bg-muted/20 p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-foreground">
+                <Bug className="size-4 text-primary" />
+                <span>
+                  {isZh
+                    ? "壁纸渲染报错日志（环形限量缓存，不占内存）"
+                    : "Wallpaper Error Logs (Bounded Ring Buffer)"}
+                </span>
+                <Badge variant="outline" className="font-mono text-[10px]">
+                  {errorLogs
+                    ? `${errorLogs.count}/${errorLogs.maxEntries} · ${formatBytes(errorLogs.diskBytes)}/${formatBytes(errorLogs.maxDiskBytes)}`
+                    : "0/200 · 0 B/256 KB"}
+                </Badge>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={loadingLogs}
+                  onClick={() => void loadErrorLogs()}
+                >
+                  <RefreshCw className={cn("mr-1 size-3", loadingLogs && "animate-spin")} />
+                  {isZh ? "刷新" : "Refresh"}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => void handleManualReportSnapshot()}
+                >
+                  <AlertCircle className="mr-1 size-3" />
+                  {isZh ? "上报当前异常" : "Report Active Issue"}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    window.open("/api/custom/wallpaper-logs/export?format=txt", "_blank")
+                  }}
+                >
+                  <Download className="mr-1 size-3" />
+                  {isZh ? "导出日志 (.txt)" : "Export .txt"}
+                </Button>
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() => {
+                    window.open("/api/custom/wallpaper-logs/export?format=json", "_blank")
+                  }}
+                >
+                  <Download className="mr-1 size-3" />
+                  JSON
+                </Button>
+                {errorLogs && errorLogs.count > 0 ? (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    className="text-destructive hover:bg-destructive/10"
+                    onClick={() => void handleClearErrorLogs()}
+                  >
+                    <Trash2 className="mr-1 size-3" />
+                    {isZh ? "清空" : "Clear"}
+                  </Button>
+                ) : null}
+              </div>
+            </div>
+
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {isZh
+                ? "自动捕获 WebGL 场景渲染器（/webloader/）、视频解码与后台转码的报错，相同错误 5 秒内自动去重合并；内存中最多保留 200 条、磁盘上限 256 KB，超出自动覆盖最旧记录，绝不无限增长占用内存。"
+                : "Automatically captures WebGL scene (/webloader/), video decode, and transcode errors with 5s deduplication. Strictly bounded to 200 entries / 256 KB on disk with ring eviction."}
+            </p>
+
+            {!errorLogs || errorLogs.entries.length === 0 ? (
+              <div className="rounded-md border border-dashed border-border/70 bg-background/50 py-5 text-center text-[11px] text-muted-foreground">
+                {isZh
+                  ? "暂无壁纸报错记录。若某张壁纸无法渲染，切回后可点击「上报当前异常」或直接「导出日志」。"
+                  : "No wallpaper errors recorded yet."}
+              </div>
+            ) : (
+              <div className="max-h-60 space-y-1.5 overflow-y-auto rounded-md border border-border/60 bg-background/70 p-2">
+                {[...errorLogs.entries].reverse().map((log) => (
+                  <div
+                    key={log.id}
+                    className="space-y-0.5 rounded border border-border/60 bg-card p-2 text-[11px]"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge
+                          variant={log.level === "error" ? "destructive" : "secondary"}
+                          className="text-[9px] uppercase"
+                        >
+                          {log.level}
+                        </Badge>
+                        <span className="font-mono font-medium text-foreground">
+                          {log.source}/{log.code}
+                        </span>
+                        {log.count > 1 ? (
+                          <Badge variant="outline" className="font-mono text-[9px]">
+                            x{log.count}
+                          </Badge>
+                        ) : null}
+                      </div>
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {new Date(log.lastSeenAt || log.createdAt).toLocaleString()}
+                      </span>
+                    </div>
+                    {log.wallpaperTitle || log.wallpaperPath ? (
+                      <p className="truncate font-mono text-[10px] text-muted-foreground">
+                        {log.wallpaperTitle ? `${log.wallpaperTitle} · ` : ""}
+                        {log.wallpaperPath || ""}
+                      </p>
+                    ) : null}
+                    <p className="break-all text-foreground/90">{log.message}</p>
+                    {log.detail ? (
+                      <p className="line-clamp-2 break-all font-mono text-[10px] text-muted-foreground">
+                        {log.detail}
+                      </p>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       ) : null}

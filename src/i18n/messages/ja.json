@@ -66,7 +66,8 @@
       "quick_messages": "クイックメッセージ",
       "voice": "音声入力",
       "logs": "実行ログ",
-      "wallpaper": "壁紙エンジン"
+      "wallpaper": "壁紙エンジン",
+      "connections": "外部接続・デバイス"
     }
   },
   "AppearanceSettings": {

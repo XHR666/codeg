@@ -55,9 +55,12 @@ export function MobileTopBar({
           <ArrowLeft className={MOBILE_BACK_ICON} aria-hidden />
         </button>
       ) : null}
-      {/* Without a back button, the title on the gutter. */}
+      {/* Without a back/toggle button, the title sits on the gutter. */}
       <div
-        className={cn("min-w-0 flex-1", !onBack && MOBILE_HEADER_TITLE_START)}
+        className={cn(
+          "min-w-0 flex-1",
+          (!onBack || pane?.locked) && MOBILE_HEADER_TITLE_START
+        )}
       >
         <h1 className="truncate text-[0.9375rem] font-semibold leading-tight">
           {title}

@@ -321,16 +321,23 @@ export function AppearanceSettings() {
   return (
     <ScrollArea className="h-full">
       <div className="w-full space-y-4 p-3 md:p-4">
-        {/* Top-level tab switcher keeps Theme & Wallpaper clean without Zoom/Font/Chat clutter below */}
-        <div className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-card p-1.5">
+        {/* Top-level tab switcher keeps Theme & Wallpaper clean without Zoom/Font/Chat clutter below.
+            Uses transition-none + hidden panel preservation so active highlight never flashes back on touch/GPU compositors. */}
+        <div
+          role="tablist"
+          aria-label={isZh ? "外观与壁纸分页" : "Appearance and wallpaper tabs"}
+          className="flex flex-wrap items-center gap-1.5 rounded-xl border bg-card p-1.5 [contain:layout_paint]"
+        >
           <button
             type="button"
+            role="tab"
+            aria-selected={pageTab === "theme-wallpaper"}
             onClick={() => setPageTab("theme-wallpaper")}
             className={cn(
-              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors sm:flex-none",
+              "inline-flex flex-1 select-none items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-none [-webkit-tap-highlight-color:transparent] sm:flex-none",
               pageTab === "theme-wallpaper"
                 ? "bg-primary text-primary-foreground shadow-xs"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                : "bg-transparent text-muted-foreground hover:bg-muted/70 hover:text-foreground"
             )}
           >
             <Palette className="size-3.5" />
@@ -338,12 +345,14 @@ export function AppearanceSettings() {
           </button>
           <button
             type="button"
+            role="tab"
+            aria-selected={pageTab === "display-layout"}
             onClick={() => setPageTab("display-layout")}
             className={cn(
-              "inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors sm:flex-none",
+              "inline-flex flex-1 select-none items-center justify-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium transition-none [-webkit-tap-highlight-color:transparent] sm:flex-none",
               pageTab === "display-layout"
                 ? "bg-primary text-primary-foreground shadow-xs"
-                : "text-muted-foreground hover:bg-muted hover:text-foreground"
+                : "bg-transparent text-muted-foreground hover:bg-muted/70 hover:text-foreground"
             )}
           >
             <Type className="size-3.5" />
@@ -351,8 +360,11 @@ export function AppearanceSettings() {
           </button>
         </div>
 
-        {pageTab === "theme-wallpaper" ? (
-          <>
+        <div
+          role="tabpanel"
+          hidden={pageTab !== "theme-wallpaper"}
+          className={pageTab === "theme-wallpaper" ? "space-y-4" : "hidden"}
+        >
             {/* ===== Theme Mode ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
@@ -589,9 +601,13 @@ export function AppearanceSettings() {
             {mobileUi ? null : <WorkspaceBackgroundSection />}
           </>
         )}
-          </>
-        ) : (
-          <>
+        </div>
+
+        <div
+          role="tabpanel"
+          hidden={pageTab !== "display-layout"}
+          className={pageTab === "display-layout" ? "space-y-4" : "hidden"}
+        >
         {/* ===== Zoom Level ===== */}
         <section className="rounded-xl border bg-card p-4 space-y-4">
           <div className="flex items-center gap-2">
@@ -729,8 +745,7 @@ export function AppearanceSettings() {
         {/* ===== Desktop Pet ===== */}
         {/* A pet lives on the desktop, over the computer's other windows. */}
         {mobileUi ? null : <PetManagerSection />}
-          </>
-        )}
+        </div>
       </div>
     </ScrollArea>
   )

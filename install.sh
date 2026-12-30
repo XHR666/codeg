@@ -221,7 +221,7 @@ if [ ! -d "${ROOT_DIR}/bin" ]; then
   fi
 fi
 
-for required in bin/codeg-server bin/codeg-gateway bin/codeg-web share/web/index.html share/sidecar/server.mjs share/sidecar/webloader.mjs share/sidecar/storage-and-auth.mjs; do
+for required in bin/codeg-server bin/codeg-gateway bin/codeg-web share/web/index.html share/sidecar/server.mjs share/sidecar/webloader.mjs share/sidecar/storage-and-auth.mjs share/sidecar/wallpaper-logs.mjs share/sidecar/adb-connections.mjs share/sidecar/group-collab.mjs; do
   [ -e "${ROOT_DIR}/${required}" ] || die "Bundle missing required file: ${required}"
 done
 

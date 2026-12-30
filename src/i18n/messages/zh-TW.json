@@ -66,7 +66,8 @@
       "quick_messages": "快捷訊息",
       "voice": "語音輸入",
       "logs": "執行日誌",
-      "wallpaper": "桌布引擎"
+      "wallpaper": "桌布引擎",
+      "connections": "連接其他功能"
     }
   },
   "AppearanceSettings": {

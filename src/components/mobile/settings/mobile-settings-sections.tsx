@@ -119,6 +119,13 @@ export const PHONE_SECTION_RENDERERS = {
       )
     ),
   },
+  connections: {
+    component: lazy(() =>
+      import("@/components/settings/connections-settings").then((m) => ({
+        default: () => <m.ConnectionsSettings />,
+      }))
+    ),
+  },
   system: {
     component: lazy(() =>
       import("@/components/settings/system-network-settings").then((m) => ({

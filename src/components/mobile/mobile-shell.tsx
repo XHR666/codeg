@@ -137,23 +137,39 @@ function MobileSettingsOpener() {
   return null
 }
 
-/** The list beside a screen put away, remembered on this device. */
-const LIST_HIDDEN_KEY = "codeg:mobile-list-hidden"
+/** Per-tab manual collapse preference (v2). Settings is never closable; other
+ *  tabs default OPEN and only hide when the user explicitly toggles them. */
+const LIST_HIDDEN_BY_TAB_KEY = "codeg:mobile-list-hidden:v2"
 
-function loadListHidden(): boolean {
+function loadListHiddenByTab(): Partial<Record<MobileTab, boolean>> {
   try {
-    return window.localStorage.getItem(LIST_HIDDEN_KEY) === "1"
+    const raw = window.localStorage.getItem(LIST_HIDDEN_BY_TAB_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== "object") return {}
+    const out: Partial<Record<MobileTab, boolean>> = {}
+    for (const tab of MOBILE_TABS) {
+      if (tab !== "settings" && parsed[tab] === true) out[tab] = true
+    }
+    return out
   } catch {
-    return false
+    return {}
   }
 }
 
-function saveListHidden(hidden: boolean): void {
+function saveListHiddenByTab(map: Partial<Record<MobileTab, boolean>>): void {
   try {
-    if (hidden) window.localStorage.setItem(LIST_HIDDEN_KEY, "1")
-    else window.localStorage.removeItem(LIST_HIDDEN_KEY)
+    const clean: Record<string, boolean> = {}
+    for (const tab of MOBILE_TABS) {
+      if (tab !== "settings" && map[tab] === true) clean[tab] = true
+    }
+    if (Object.keys(clean).length > 0) {
+      window.localStorage.setItem(LIST_HIDDEN_BY_TAB_KEY, JSON.stringify(clean))
+    } else {
+      window.localStorage.removeItem(LIST_HIDDEN_BY_TAB_KEY)
+    }
   } catch {
-    // Not remembered: the list is back on the next visit.
+    // Not remembered: lists default open on next visit.
   }
 }
 
@@ -198,24 +214,39 @@ function MobileShellLayout() {
   if (!hostMounted && onConversation) setHostMounted(true)
 
   // Side by side, a screen beside its tab's list (not the tasks, whose page
-  // has none): the list can be put away, while there is a screen to take
-  // its room — with nothing picked, the list is the only way in.
+  // has none): Settings left sidebar is ALWAYS pinned open (non-closable).
+  // Other tabs default OPEN and never auto-close across tab/page switches;
+  // they only hide when the user explicitly toggles that specific tab.
   const besideList = !compact && shownTab !== "tasks"
-  const [listHiddenPref, setListHiddenPref] = useState(false)
+  const settingsSidebarLocked = !compact && shownTab === "settings"
+  const [listHiddenByTab, setListHiddenByTab] = useState<
+    Partial<Record<MobileTab, boolean>>
+  >({})
   useEffect(() => {
     // After mount: the static page has no storage to read.
     // eslint-disable-next-line react-hooks/set-state-in-effect
-    setListHiddenPref(loadListHidden())
+    setListHiddenByTab(loadListHiddenByTab())
   }, [])
-  const listHidden = besideList && view !== null && listHiddenPref
+  const listHidden =
+    besideList &&
+    !settingsSidebarLocked &&
+    view !== null &&
+    Boolean(listHiddenByTab[shownTab])
   const toggleList = useCallback(() => {
-    const next = !listHidden
-    setListHiddenPref(next)
-    saveListHidden(next)
-  }, [listHidden])
+    if (settingsSidebarLocked) return
+    setListHiddenByTab((prev) => {
+      const nextHidden = !Boolean(prev[shownTab])
+      const nextMap = { ...prev, [shownTab]: nextHidden }
+      saveListHiddenByTab(nextMap)
+      return nextMap
+    })
+  }, [settingsSidebarLocked, shownTab])
   const pane = useMemo(
-    () => (besideList ? { listHidden, toggleList } : null),
-    [besideList, listHidden, toggleList]
+    () =>
+      besideList
+        ? { listHidden, toggleList, locked: settingsSidebarLocked }
+        : null,
+    [besideList, listHidden, toggleList, settingsSidebarLocked]
   )
 
   // "New conversation": a draft above the tab shown — the tab stays
@@ -247,7 +278,7 @@ function MobileShellLayout() {
         return
       }
       if (matchShortcutEvent(e, shortcuts.toggle_sidebar)) {
-        if (!besideList || view === null) return
+        if (!besideList || settingsSidebarLocked || view === null) return
         e.preventDefault()
         toggleList()
         return
@@ -260,7 +291,15 @@ function MobileShellLayout() {
     }
     document.addEventListener("keydown", onKeyDown)
     return () => document.removeEventListener("keydown", onKeyDown)
-  }, [shortcuts, newConversation, besideList, view, toggleList, onConversation])
+  }, [
+    shortcuts,
+    newConversation,
+    besideList,
+    settingsSidebarLocked,
+    view,
+    toggleList,
+    onConversation,
+  ])
 
   // What is on screen: on a phone, the tab root or the screen over it;
   // side by side, the list (unless put away, or the tasks' settings take

@@ -13,9 +13,11 @@ import {
   CircleCheckBig,
   ListFilter,
   Pin,
+  Users,
 } from "lucide-react"
-import { useTranslations } from "next-intl"
+import { useLocale, useTranslations } from "next-intl"
 import { toast } from "sonner"
+import { GroupChatStudioDialog } from "@/components/chat/group-chat-studio-dialog"
 
 import { Button } from "@/components/ui/button"
 import { ScrollArea } from "@/components/ui/scroll-area"
@@ -129,6 +131,8 @@ function RowsSkeleton() {
 export function ConversationsScreen() {
   const t = useTranslations("Mobile")
   const tSidebar = useTranslations("Folder.sidebar")
+  const locale = useLocale()
+  const isZh = locale.startsWith("zh")
   // The moves alone, and the one thing of the place it marks (below): kept
   // behind another tab, it does not render again on every navigation.
   const { push } = useMobileNavActions()
@@ -172,6 +176,7 @@ export function ConversationsScreen() {
   const [pinsClosed, setPinsClosed] = useState(false)
   const [recentShown, setRecentShown] = useState(RECENT_PAGE)
   const [filterOpen, setFilterOpen] = useState(false)
+  const [groupOpen, setGroupOpen] = useState(false)
   const [menuRow, setMenuRow] = useState<ConversationRowData | null>(null)
 
   const openFolderIds = useMemo(
@@ -430,20 +435,31 @@ export function ConversationsScreen() {
       <MobileTabHeader
         title={t("tabs.conversations")}
         actions={
-          <button
-            type="button"
-            aria-label={t("filter.title")}
-            onClick={() => setFilterOpen(true)}
-            className={MOBILE_HEADER_BUTTON}
-          >
-            <ListFilter className={MOBILE_ICON} aria-hidden />
-            {filtered ? (
-              <span
-                aria-hidden
-                className="absolute end-2.5 top-2.5 size-[0.4375rem] rounded-full bg-primary"
-              />
-            ) : null}
-          </button>
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              aria-label={isZh ? "多智能体协作群组" : "Multi-Agent Group Chat"}
+              title={isZh ? "选用已有会话拉入多智能体协作" : "Multi-Agent Collaboration"}
+              onClick={() => setGroupOpen(true)}
+              className={MOBILE_HEADER_BUTTON}
+            >
+              <Users className={MOBILE_ICON} aria-hidden />
+            </button>
+            <button
+              type="button"
+              aria-label={t("filter.title")}
+              onClick={() => setFilterOpen(true)}
+              className={MOBILE_HEADER_BUTTON}
+            >
+              <ListFilter className={MOBILE_ICON} aria-hidden />
+              {filtered ? (
+                <span
+                  aria-hidden
+                  className="absolute end-2.5 top-2.5 size-[0.4375rem] rounded-full bg-primary"
+                />
+              ) : null}
+            </button>
+          </div>
         }
       />
       <ScrollArea className="min-h-0 flex-1">
@@ -457,6 +473,9 @@ export function ConversationsScreen() {
         countOf={countOf}
       />
       <ConversationRowMenu row={menuRow} onClose={closeMenu} />
+      {groupOpen ? (
+        <GroupChatStudioDialog open={groupOpen} onOpenChange={setGroupOpen} />
+      ) : null}
     </>
   )
 }

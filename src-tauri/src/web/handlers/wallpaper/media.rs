@@ -9,6 +9,17 @@ pub struct WallpaperStreamQuery {
     pub entry: Option<String>,
     #[serde(default)]
     pub token: Option<String>,
+    /// When truthy (`raw=1` / `raw=true`), streams the raw `.mpkg`/`.pkg` container
+    /// verbatim without carving embedded `.tex` assets (required by WebGL scene parsers).
+    #[serde(default)]
+    pub raw: Option<String>,
+}
+
+fn is_truthy_flag(val: Option<&str>) -> bool {
+    matches!(
+        val.map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+        Some("1" | "true" | "yes" | "on")
+    )
 }
 
 fn is_path_within_allowed_dirs(target: &Path, allowed_dirs: &[String], data_dir: &Path) -> bool {
@@ -191,12 +202,22 @@ pub async fn wallpaper_stream(
 
     let ext = ext_lower(&raw_path.to_string_lossy());
 
+    let raw_container = is_truthy_flag(query.raw.as_deref());
+
     // Special case: scene.pkg or .mpkg scene without explicit entry -> carve TEX video/main image
-    if (ext == "pkg" || ext == "mpkg")
+    // (skipped when ?raw=1 so client-side WebGL scene renderers receive the intact PKGM/PKGV archive).
+    if !raw_container
+        && (ext == "pkg" || ext == "mpkg")
         && query
             .entry
             .as_deref()
-            .map(|s| s.trim().is_empty() || s.eq_ignore_ascii_case("scene.pkg") || s.ends_with("/scene.pkg"))
+            .map(|s| {
+                s.trim().is_empty()
+                    || s.eq_ignore_ascii_case("scene.pkg")
+                    || s.ends_with("/scene.pkg")
+                    || s.eq_ignore_ascii_case("scene.json")
+                    || s.ends_with("/scene.json")
+            })
             .unwrap_or(true)
     {
         let p_clone = raw_path.clone();
@@ -215,7 +236,11 @@ pub async fn wallpaper_stream(
         }
     }
 
-    if let Some(entry_name) = query.entry.as_deref().filter(|s| !s.trim().is_empty()) {
+    if let Some(entry_name) = query
+        .entry
+        .as_deref()
+        .filter(|s| !raw_container && !s.trim().is_empty())
+    {
         if ext == "mpkg" || ext == "pkg" {
             let p_clone = raw_path.clone();
             let e_clone = entry_name.to_string();
@@ -387,6 +412,12 @@ pub async fn wallpaper_thumb(
                 || run_ffmpeg_thumb(&canon, &tmp_path, "00:00:00").await;
             if ok && tmp_path.is_file() {
                 let _ = tokio::fs::rename(&tmp_path, &thumb_path).await;
+                let dir_clone = cache_dir.clone();
+                let prot_clone = thumb_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    enforce_dir_budget(&dir_clone, 400, 128 * 1024 * 1024, Some(&prot_clone));
+                })
+                .await;
             } else {
                 let _ = tokio::fs::remove_file(&tmp_path).await;
                 return (StatusCode::NOT_FOUND, "Unable to generate video thumbnail")
@@ -445,6 +476,12 @@ async fn serve_image_thumb(
             let tmp_path = cache_dir.join(format!("img_{hash}.tmp.jpg"));
             if run_ffmpeg_image_thumb(&canon, &tmp_path).await && tmp_path.is_file() {
                 let _ = tokio::fs::rename(&tmp_path, &thumb_path).await;
+                let dir_clone = cache_dir.clone();
+                let prot_clone = thumb_path.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    enforce_dir_budget(&dir_clone, 400, 128 * 1024 * 1024, Some(&prot_clone));
+                })
+                .await;
             } else {
                 let _ = tokio::fs::remove_file(&tmp_path).await;
             }

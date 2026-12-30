@@ -66,7 +66,8 @@
       "quick_messages": "Schnellnachrichten",
       "voice": "Spracheingabe",
       "logs": "Laufzeitprotokolle",
-      "wallpaper": "Hintergrund-Engine"
+      "wallpaper": "Hintergrund-Engine",
+      "connections": "Verbindungen & Geräte"
     }
   },
   "AppearanceSettings": {

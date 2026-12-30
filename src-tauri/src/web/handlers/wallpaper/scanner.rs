@@ -442,6 +442,73 @@ fn modified_ms(meta: &std::fs::Metadata) -> Option<u64> {
         .map(|d| d.as_millis() as u64)
 }
 
+fn scan_item_cache() -> &'static Mutex<HashMap<(String, u64, u64), WallpaperItem>> {
+    static CACHE: OnceLock<Mutex<HashMap<(String, u64, u64), WallpaperItem>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn classify_pkg_kind(
+    table: &PkgTable,
+    project: Option<&serde_json::Value>,
+    video_entry: Option<String>,
+    preview_entry: Option<String>,
+) -> (String, Option<String>, Option<String>) {
+    if let Some(vid) = video_entry {
+        return ("video".to_string(), Some(vid), None);
+    }
+
+    let scene_pkg_entry = table
+        .entries
+        .iter()
+        .find(|e| {
+            let lower = e.name.to_ascii_lowercase();
+            lower == "scene.pkg" || lower.ends_with("/scene.pkg")
+        })
+        .map(|e| e.name.clone());
+
+    let scene_json_entry = table
+        .entries
+        .iter()
+        .find(|e| {
+            let lower = e.name.to_ascii_lowercase();
+            lower == "scene.json" || lower.ends_with("/scene.json")
+        })
+        .map(|e| e.name.clone());
+
+    let project_type_is_scene = project
+        .and_then(|p| p.get("type").and_then(serde_json::Value::as_str))
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("scene"));
+
+    let project_file_is_scene = project
+        .and_then(|p| p.get("file").and_then(serde_json::Value::as_str))
+        .map(|f| f.trim().to_ascii_lowercase())
+        .is_some_and(|f| f == "scene.json" || f.ends_with("/scene.json") || f.ends_with(".pkg"));
+
+    let has_tex_assets = table.entries.iter().any(|e| ext_lower(&e.name) == "tex");
+    let scene_entry = scene_pkg_entry.or(scene_json_entry);
+
+    if scene_entry.is_some()
+        || project_type_is_scene
+        || project_file_is_scene
+        || has_tex_assets
+        || table.magic.starts_with("PKGV")
+    {
+        return ("scene".to_string(), scene_entry.clone(), scene_entry);
+    }
+
+    if let Some(prev) = preview_entry {
+        return ("image".to_string(), Some(prev), None);
+    }
+
+    let any_img = table
+        .entries
+        .iter()
+        .filter(|e| is_image_ext(&ext_lower(&e.name)))
+        .max_by_key(|e| e.length)
+        .map(|e| e.name.clone());
+    ("image".to_string(), any_img, None)
+}
+
 fn inspect_wallpaper_file(
     path: &Path,
     canon_str: &str,
@@ -460,6 +527,17 @@ fn inspect_wallpaper_file(
     let managed = is_under_managed(path, managed_canon);
 
     if ext == "mpkg" || ext == "pkg" {
+        let mtime = modified_ms(meta).unwrap_or(0);
+        let cache_key = (canon_str.to_string(), meta.len(), mtime);
+        if let Ok(cache) = scan_item_cache().lock() {
+            if let Some(cached) = cache.get(&cache_key) {
+                let mut hit = cached.clone();
+                hit.category = category.to_string();
+                hit.managed = managed;
+                return Some(hit);
+            }
+        }
+
         let table = parse_pkg_table(path)?;
         let project: Option<serde_json::Value> = table
             .entries
@@ -521,15 +599,6 @@ fn inspect_wallpaper_file(
                     .map(|e| e.name.clone())
             });
 
-        let scene_entry = table
-            .entries
-            .iter()
-            .find(|e| {
-                let lower = e.name.to_ascii_lowercase();
-                lower == "scene.pkg" || lower.ends_with("/scene.pkg")
-            })
-            .map(|e| e.name.clone());
-
         let audio_entries: Vec<String> = table
             .entries
             .iter()
@@ -537,23 +606,14 @@ fn inspect_wallpaper_file(
             .map(|e| e.name.clone())
             .collect();
 
-        let (kind, media_entry) = if let Some(vid) = video_entry {
-            ("video".to_string(), Some(vid))
-        } else if scene_entry.is_some() || table.magic.starts_with("PKGV") {
-            ("scene".to_string(), scene_entry.clone())
-        } else if let Some(prev) = preview_entry.clone() {
-            ("image".to_string(), Some(prev))
-        } else {
-            let any_img = table
-                .entries
-                .iter()
-                .filter(|e| is_image_ext(&ext_lower(&e.name)))
-                .max_by_key(|e| e.length)
-                .map(|e| e.name.clone());
-            ("image".to_string(), any_img)
-        };
+        let (kind, media_entry, scene_entry) = classify_pkg_kind(
+            &table,
+            project.as_ref(),
+            video_entry,
+            preview_entry.clone(),
+        );
 
-        return Some(WallpaperItem {
+        let item = WallpaperItem {
             id: canon_str.to_string(),
             title,
             category: category.to_string(),
@@ -570,7 +630,16 @@ fn inspect_wallpaper_file(
             web_entry: None,
             web_url: None,
             modified_ms: modified_ms(meta),
-        });
+        };
+
+        if let Ok(mut cache) = scan_item_cache().lock() {
+            if cache.len() >= 1024 {
+                cache.clear();
+            }
+            cache.insert(cache_key, item.clone());
+        }
+
+        return Some(item);
     }
 
     if is_video_ext(&ext) {

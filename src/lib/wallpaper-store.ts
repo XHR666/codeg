@@ -174,13 +174,105 @@ export function getClientWebToken(): string | null {
 
 export function buildWallpaperStreamUrl(
   path: string,
-  entry?: string | null
+  entry?: string | null,
+  opts?: { raw?: boolean }
 ): string {
   const params = new URLSearchParams({ path })
   if (entry) params.set("entry", entry)
+  if (opts?.raw) params.set("raw", "1")
   const token = getClientWebToken()
   if (token) params.set("token", token)
   return `/api/wallpaper/stream?${params.toString()}`
+}
+
+const RESOLVED_VIDEO_CACHE_KEY = "codeg.wp-resolved-video.v1"
+
+function readResolvedCacheMap(): Record<string, string> {
+  if (typeof window === "undefined") return {}
+  try {
+    const raw = window.localStorage.getItem(RESOLVED_VIDEO_CACHE_KEY)
+    if (!raw) return {}
+    const parsed = JSON.parse(raw)
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {}
+  } catch {
+    return {}
+  }
+}
+
+export function getCachedResolvedVideoPath(
+  path: string,
+  entry: string | null | undefined,
+  resMax: number,
+  fpsCap: number
+): string | null {
+  const key = `${path}|${entry ?? ""}|${resMax}|${fpsCap}`
+  const map = readResolvedCacheMap()
+  const val = map[key]
+  return typeof val === "string" && val.length > 0 ? val : null
+}
+
+export function setCachedResolvedVideoPath(
+  path: string,
+  entry: string | null | undefined,
+  resMax: number,
+  fpsCap: number,
+  cachedPath: string | null
+): void {
+  if (typeof window === "undefined") return
+  try {
+    const key = `${path}|${entry ?? ""}|${resMax}|${fpsCap}`
+    const map = readResolvedCacheMap()
+    if (!cachedPath) {
+      delete map[key]
+    } else {
+      map[key] = cachedPath
+      const keys = Object.keys(map)
+      if (keys.length > 32) {
+        for (const oldKey of keys.slice(0, keys.length - 32)) {
+          delete map[oldKey]
+        }
+      }
+    }
+    window.localStorage.setItem(RESOLVED_VIDEO_CACHE_KEY, JSON.stringify(map))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export interface WallpaperErrorReport {
+  level?: "error" | "warn" | "info"
+  source: "webloader" | "video" | "transcode" | "backdrop" | "scanner" | "manual"
+  code: string
+  message: string
+  detail?: string
+  wallpaperPath?: string | null
+  wallpaperTitle?: string | null
+  wallpaperKind?: string | null
+}
+
+export function reportWallpaperError(report: WallpaperErrorReport): void {
+  if (typeof window === "undefined" || typeof fetch !== "function") return
+  try {
+    const payload = {
+      level: report.level ?? "error",
+      source: report.source,
+      code: report.code,
+      message: report.message,
+      detail: report.detail,
+      wallpaperPath: report.wallpaperPath ?? undefined,
+      wallpaperTitle: report.wallpaperTitle ?? undefined,
+      wallpaperKind: report.wallpaperKind ?? undefined,
+      viewport: `${window.innerWidth}x${window.innerHeight}@${window.devicePixelRatio || 1}`,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : undefined,
+    }
+    void fetch("/api/custom/wallpaper-logs", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }).catch(() => {})
+  } catch {
+    // never disrupt wallpaper playback on logging errors
+  }
 }
 
 export function buildWallpaperThumbUrl(
