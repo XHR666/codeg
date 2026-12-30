@@ -223,6 +223,17 @@ export function buildDefaultCustomAgentPresets() {
   ];
 }
 
+const CODEBUDDY_GLOBAL_WRAPPER_SCRIPT = `
+mkdir -p "$HOME/.local/bin" "$HOME/.codebuddy"
+cat <<'EOF' > "$HOME/.local/bin/codebuddy-global"
+#!/usr/bin/env bash
+unset CODEBUDDY_INTERNET_ENVIRONMENT
+export CODEBUDDY_CONFIG_DIR="$HOME/.codebuddy"
+exec codebuddy "$@"
+EOF
+chmod +x "$HOME/.local/bin/codebuddy-global"
+`;
+
 const CODEBUDDY_CN_WRAPPER_SCRIPT = `
 mkdir -p "$HOME/.local/bin" "$HOME/.codebuddy-cn"
 cat <<'EOF' > "$HOME/.local/bin/codebuddy-cn"
@@ -277,14 +288,16 @@ export const AGENT_INSTALLER_CATALOG = [
 set -euo pipefail
 echo "[installer] Installing @tencent-ai/codebuddy-code via npm..."
 npm install -g @tencent-ai/codebuddy-code@latest
-command -v codebuddy && codebuddy --version || true
+${CODEBUDDY_GLOBAL_WRAPPER_SCRIPT}
+command -v codebuddy-global && codebuddy-global --version || command -v codebuddy && codebuddy --version || true
 `,
     acpScript: () => `
 set -euo pipefail
 if ! command -v codebuddy >/dev/null 2>&1; then
   npm install -g @tencent-ai/codebuddy-code@latest
 fi
-echo "[installer] CodeBuddy Global uses built-in 'codebuddy --acp'."
+${CODEBUDDY_GLOBAL_WRAPPER_SCRIPT}
+echo "[installer] CodeBuddy Global uses isolated codebuddy-global (~/.codebuddy) & 'codebuddy --acp'."
 codebuddy --version || true
 `,
   },

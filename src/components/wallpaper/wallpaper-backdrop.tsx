@@ -58,26 +58,38 @@ export function WallpaperBackdrop() {
   const settings = store.settings
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const sceneIframeRef = useRef<HTMLIFrameElement | null>(null)
   const [pointer, setPointer] = useState<{ x: number; y: number } | null>(null)
   const [resolvedVideoUrl, setResolvedVideoUrl] = useState<string | null>(null)
   const [transcodeOverlay, setTranscodeOverlay] =
     useState<TranscodeOverlayState | null>(null)
+  const [builtinSceneAvailable, setBuiltinSceneAvailable] = useState(true)
   const [externalPluginMounted, setExternalPluginMounted] = useState(false)
 
   useEffect(() => {
     void loadWallpaperSettings()
   }, [])
 
-  // Probe once whether optional external WebGL scene renderer is mounted
-  // so `scene` wallpapers auto-route seamlessly to WebGL while videos/images/web/4K
-  // stay on the fast Native Rust engine.
+  // Probe once whether built-in MIT WebGL scene renderer (/webloader/) or
+  // optional external plugin is available on sidecar.
   useEffect(() => {
     let cancelled = false
     fetch("/sidecar/health", { cache: "no-store" })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { mpwLoaded?: boolean } | null) => {
-        if (!cancelled) setExternalPluginMounted(Boolean(data?.mpwLoaded))
-      })
+      .then(
+        (
+          data: {
+            mpwLoaded?: boolean
+            builtinSceneRenderer?: boolean
+          } | null
+        ) => {
+          if (cancelled) return
+          if (typeof data?.builtinSceneRenderer === "boolean") {
+            setBuiltinSceneAvailable(data.builtinSceneRenderer)
+          }
+          setExternalPluginMounted(Boolean(data?.mpwLoaded))
+        }
+      )
       .catch(() => {
         if (!cancelled) setExternalPluginMounted(false)
       })
@@ -91,10 +103,19 @@ export function WallpaperBackdrop() {
     applyWallpaperCssVars(settings)
   }, [settings])
 
+  const useBuiltinSceneIframe =
+    settings.enabled &&
+    settings.engineMode === "native" &&
+    settings.selectedKind === "scene" &&
+    builtinSceneAvailable &&
+    Boolean(settings.selectedPath) &&
+    /\.(pkg|mpkg)$/i.test(settings.selectedPath || "")
+
   const autoRouteSceneToExternal =
     settings.enabled &&
     settings.engineMode === "native" &&
     settings.selectedKind === "scene" &&
+    !useBuiltinSceneIframe &&
     externalPluginMounted
 
   const externalActive =
@@ -125,6 +146,7 @@ export function WallpaperBackdrop() {
 
     if (
       !nativeActive ||
+      useBuiltinSceneIframe ||
       !settings.selectedPath ||
       (settings.selectedKind !== "video" && settings.selectedKind !== "scene")
     ) {
@@ -286,6 +308,7 @@ export function WallpaperBackdrop() {
     }
   }, [
     nativeActive,
+    useBuiltinSceneIframe,
     settings.selectedPath,
     settings.selectedKind,
     settings.selectedEntry,
@@ -293,6 +316,25 @@ export function WallpaperBackdrop() {
     settings.resMax,
     settings.fpsCap,
   ])
+
+  // Forward audio mute/volume updates into built-in MIT WebGL scene renderer iframe
+  useEffect(() => {
+    if (!useBuiltinSceneIframe) return
+    const win = sceneIframeRef.current?.contentWindow
+    if (!win) return
+    try {
+      win.postMessage(
+        {
+          type: "mpw-audio-policy",
+          muted: settings.muted,
+          volume: Math.max(0, Math.min(1, settings.volume)),
+        },
+        "*"
+      )
+    } catch {
+      // ignore cross-frame init race
+    }
+  }, [useBuiltinSceneIframe, settings.muted, settings.volume])
 
   // Sync video volume, muted state, and playback rate
   useEffect(() => {
@@ -473,6 +515,20 @@ export function WallpaperBackdrop() {
       ? buildWallpaperWebUrl(settings.selectedWebUrl)
       : null
 
+  const builtinSceneIframeUrl = useMemo(() => {
+    if (!useBuiltinSceneIframe || !settings.selectedPath) return null
+    const rawPkgUrl = buildWallpaperStreamUrl(settings.selectedPath, null)
+    const params = new URLSearchParams({
+      embed: "1",
+      noui: "1",
+      pkgurl: rawPkgUrl,
+    })
+    if (settings.muted) {
+      params.set("audio", "0")
+    }
+    return `/webloader/?${params.toString()}`
+  }, [useBuiltinSceneIframe, settings.selectedPath, settings.muted])
+
   return (
     <>
       <div
@@ -529,6 +585,22 @@ export function WallpaperBackdrop() {
             title="Wallpaper Web Scene"
             sandbox="allow-scripts allow-same-origin"
             className="h-full w-full border-0 transition-[filter,transform] duration-200"
+            style={{
+              transform: mediaTransform,
+              filter: mediaFilter || undefined,
+              transformOrigin: "center center",
+            }}
+          />
+        ) : null}
+
+        {builtinSceneIframeUrl ? (
+          <iframe
+            ref={sceneIframeRef}
+            key={builtinSceneIframeUrl}
+            src={builtinSceneIframeUrl}
+            title="Wallpaper Engine WebGL Scene"
+            sandbox="allow-scripts allow-same-origin"
+            className="absolute inset-0 h-full w-full border-0 transition-[filter,transform] duration-200"
             style={{
               transform: mediaTransform,
               filter: mediaFilter || undefined,

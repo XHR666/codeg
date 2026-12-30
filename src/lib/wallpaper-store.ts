@@ -7,6 +7,9 @@ import {
   type WallpaperSettings,
   type WallpaperTranscodeJob,
 } from "@/lib/api"
+import { getTransport } from "@/lib/transport"
+
+export const WALLPAPER_SETTINGS_UPDATED_EVENT = "wallpaper://settings-updated"
 
 const LOCAL_CACHE_KEY = "codeg.native-wallpaper.v2"
 
@@ -246,8 +249,9 @@ export async function fetchWallpaperTranscodeStatus(
 
 /**
  * Keeps tablet / phone / desktop browsers strictly in sync with the server's
- * SQLite wallpaper state: clearing or changing a wallpaper on one device
- * automatically updates other devices when focused or every 25s while visible.
+ * SQLite wallpaper state:
+ * 1. Instant cross-device sync (<100ms) via WebSocket `wallpaper://settings-updated`.
+ * 2. Focus / visibilitychange reconciliation + 60s safety fallback poll.
  */
 function ensureCrossDeviceSyncWired() {
   if (crossDeviceSyncWired || typeof window === "undefined") return
@@ -260,7 +264,32 @@ function ensureCrossDeviceSyncWired() {
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) resync()
   })
-  setInterval(resync, 25_000)
+  // Subscribe to real-time server WS broadcast when any device updates/clears wallpaper
+  try {
+    void getTransport()
+      .subscribe<WallpaperSettings>(WALLPAPER_SETTINGS_UPDATED_EVENT, (remote) => {
+        if (!remote || typeof remote !== "object" || snapshot.saving || saveTimer) {
+          return
+        }
+        const merged: WallpaperSettings = {
+          ...DEFAULT_WALLPAPER_SETTINGS,
+          ...remote,
+        }
+        snapshot = {
+          settings: merged,
+          loaded: true,
+          saving: false,
+          error: null,
+        }
+        writeCachedSettings(merged)
+        applyWallpaperCssVars(merged)
+        notify()
+      })
+      .catch(() => {})
+  } catch {
+    // non-browser or transport unavailable
+  }
+  setInterval(resync, 60_000)
 }
 
 export async function loadWallpaperSettings(

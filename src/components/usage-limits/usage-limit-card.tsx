@@ -2,7 +2,7 @@
 
 import { CheckCircle2, ExternalLink, Pencil, Puzzle, Wallet } from "lucide-react"
 import { useLocale, useTranslations } from "next-intl"
-import { useCallback, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 
 import { AgentIcon } from "@/components/agent-icon"
 import { ExtensionIcon } from "@/components/extensions/extension-icon"
@@ -503,6 +503,58 @@ export function parseCodeBuddyConsoleLink(
   }
 }
 
+interface LocalTokenSpendSnapshot {
+  ok: boolean
+  month: string
+  byAgent: Record<
+    string,
+    {
+      turns: number
+      conversations: number
+      inputTokens: number
+      outputTokens: number
+      totalTokens: number
+    }
+  >
+}
+
+let cachedLocalSpend: { fetchedAt: number; data: LocalTokenSpendSnapshot } | null = null
+
+function useLocalMonthlyTokenSpend(enabled: boolean): LocalTokenSpendSnapshot | null {
+  const [data, setData] = useState<LocalTokenSpendSnapshot | null>(() =>
+    cachedLocalSpend && Date.now() - cachedLocalSpend.fetchedAt < 60_000
+      ? cachedLocalSpend.data
+      : null
+  )
+  useEffect(() => {
+    if (!enabled) return
+    if (cachedLocalSpend && Date.now() - cachedLocalSpend.fetchedAt < 60_000) {
+      setData(cachedLocalSpend.data)
+      return
+    }
+    if (typeof fetch !== "function") return
+    let cancelled = false
+    fetch("/api/custom/local-token-spend", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((res) => {
+        if (cancelled || !res?.ok) return
+        cachedLocalSpend = { fetchedAt: Date.now(), data: res }
+        setData(res)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [enabled])
+  return enabled ? data : null
+}
+
+function formatCompactTokens(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}K`
+  return String(n)
+}
+
 export function isUnsupportedConsoleReport(report: UsageReport): boolean {
   return (
     parseBigModelPaygConnected(report) !== null ||
@@ -548,6 +600,22 @@ export function UsageLimitCard({
   const bigModelPaygModels = parseBigModelPaygConnected(report)
   const codeBuddyInfo = parseCodeBuddyConsoleLink(report)
   const isZh = locale.startsWith("zh")
+  const localSpend = useLocalMonthlyTokenSpend(
+    bigModelPaygModels !== null || codeBuddyInfo !== null
+  )
+  const localSpendEntry = (() => {
+    if (!localSpend?.byAgent) return null
+    if (codeBuddyInfo?.variant === "cn") {
+      return localSpend.byAgent["custom:codebuddy-cn"] ?? null
+    }
+    if (codeBuddyInfo?.variant === "global") {
+      return localSpend.byAgent["codebuddy"] ?? localSpend.byAgent["code_buddy"] ?? null
+    }
+    if (bigModelPaygModels !== null) {
+      return localSpend.byAgent["z_code"] ?? localSpend.byAgent["bigmodel"] ?? null
+    }
+    return null
+  })()
 
   // Optional inline manual plan badge editor (for providers like Antigravity whose CLI does not report plan tier)
   const allowManualPlanEdit = report.source === "antigravity"
@@ -760,11 +828,18 @@ export function UsageLimitCard({
                   ? `已检测到本机 ${codeBuddyInfo.variant === "cn" ? "CodeBuddy CN" : "CodeBuddy (国际版)"} 登录态。官方 ACP 协议暂未开放剩余积分查询接口。`
                   : `${codeBuddyInfo.variant === "cn" ? "CodeBuddy CN" : "CodeBuddy (Global)"} local sign-in detected. Its ACP protocol does not expose a credits balance endpoint yet.`
                 : isZh
-                  ? `尚未登录，请在终端运行 ${codeBuddyInfo.variant === "cn" ? "codebuddy-cn" : "codebuddy"} 完成授权。`
-                  : `Not signed in. Run ${codeBuddyInfo.variant === "cn" ? "codebuddy-cn" : "codebuddy"} in terminal.`}
+                  ? `尚未登录，请在终端运行隔离命令 ${codeBuddyInfo.variant === "cn" ? "codebuddy-cn" : "codebuddy-global"} 完成授权（避免国内外账号串号）。`
+                  : `Not signed in. Run isolated CLI ${codeBuddyInfo.variant === "cn" ? "codebuddy-cn" : "codebuddy-global"} in terminal.`}
             </span>
           </div>
-          <div>
+          {localSpendEntry && localSpendEntry.totalTokens > 0 ? (
+            <div className="rounded bg-background/60 px-2 py-1 text-[11px] text-foreground/80">
+              {isZh
+                ? `本月本机统计 (${localSpend?.month})：${formatCompactTokens(localSpendEntry.totalTokens)} tokens · ${localSpendEntry.turns} 轮 / ${localSpendEntry.conversations} 会话`
+                : `Local ${localSpend?.month}: ${formatCompactTokens(localSpendEntry.totalTokens)} tokens · ${localSpendEntry.turns} turns`}
+            </div>
+          ) : null}
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <a
               href={codeBuddyInfo.url}
               target="_blank"
@@ -776,6 +851,9 @@ export function UsageLimitCard({
               </span>
               <ExternalLink className="size-3" />
             </a>
+            <code className="rounded bg-background/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              {codeBuddyInfo.variant === "cn" ? "codebuddy-cn" : "codebuddy-global"}
+            </code>
           </div>
         </div>
       ) : null}
@@ -793,6 +871,13 @@ export function UsageLimitCard({
                 : `Pay-as-you-go API key verified${bigModelPaygModels > 0 ? ` (${bigModelPaygModels} models available)` : ""}. BigModel does not expose a public wallet balance API for standard API keys.`}
             </span>
           </div>
+          {localSpendEntry && localSpendEntry.totalTokens > 0 ? (
+            <div className="rounded bg-background/60 px-2 py-1 text-[11px] text-foreground/80">
+              {isZh
+                ? `本月本机统计 (${localSpend?.month})：${formatCompactTokens(localSpendEntry.totalTokens)} tokens · ${localSpendEntry.turns} 轮 / ${localSpendEntry.conversations} 会话`
+                : `Local ${localSpend?.month}: ${formatCompactTokens(localSpendEntry.totalTokens)} tokens · ${localSpendEntry.turns} turns`}
+            </div>
+          ) : null}
           <div>
             <a
               href={BIGMODEL_CONSOLE_URL}

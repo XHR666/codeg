@@ -1026,6 +1026,66 @@ function isModelInCursorPlan(
   return false
 }
 
+interface OpenCodeAuthSnapshot {
+  ok: boolean
+  authenticated: boolean
+  providers: string[]
+}
+
+let cachedOpenCodeAuth: { fetchedAt: number; data: OpenCodeAuthSnapshot } | null = null
+
+function useOpenCodeAuthInfo(enabled: boolean): OpenCodeAuthSnapshot | null {
+  const [auth, setAuth] = useState<OpenCodeAuthSnapshot | null>(() =>
+    cachedOpenCodeAuth && Date.now() - cachedOpenCodeAuth.fetchedAt < 60_000
+      ? cachedOpenCodeAuth.data
+      : null
+  )
+  useEffect(() => {
+    if (!enabled) return
+    if (cachedOpenCodeAuth && Date.now() - cachedOpenCodeAuth.fetchedAt < 60_000) {
+      setAuth(cachedOpenCodeAuth.data)
+      return
+    }
+    let cancelled = false
+    if (typeof fetch !== "function") return
+    fetch("/api/custom/opencode-auth", { cache: "no-store" })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data) => {
+        if (cancelled || !data || !data.ok) return
+        const snap: OpenCodeAuthSnapshot = {
+          ok: true,
+          authenticated: Boolean(data.authenticated),
+          providers: Array.isArray(data.providers) ? data.providers : [],
+        }
+        cachedOpenCodeAuth = { fetchedAt: Date.now(), data: snap }
+        setAuth(snap)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [enabled])
+  return enabled ? auth : null
+}
+
+function isOpenCodeModelAuthenticated(
+  value: string,
+  providers: readonly string[]
+): boolean {
+  const norm = value.toLowerCase().trim()
+  if (norm === "default" || norm === "auto" || norm.includes("free")) return true
+  const slashIdx = norm.indexOf("/")
+  if (slashIdx <= 0) return providers.length > 0
+  const prefix = norm.slice(0, slashIdx)
+  return providers.some((p) => {
+    const lp = p.toLowerCase()
+    if (lp === prefix) return true
+    if (lp === "google" && (prefix === "gemini" || prefix === "google-vertex")) return true
+    if (lp === "zhipu" && (prefix === "zhipuai" || prefix === "bigmodel")) return true
+    return false
+  })
+}
+
 /** The model picker: its list always open under its title, searchable past a
  *  threshold — the one setting changed most, a click away. */
 function ModelSetting({
@@ -1039,10 +1099,39 @@ function ModelSetting({
 }) {
   const headerId = useId()
   const isCursor = agentType === "cursor"
+  const isOpenCode = agentType === "open_code"
   const cursorPlan = useCursorPlanInfo(isCursor)
+  const openCodeAuth = useOpenCodeAuthInfo(isOpenCode)
   const [showAllCursorModels, setShowAllCursorModels] = useState(false)
+  const [showUnauthOpenCode, setShowUnauthOpenCode] = useState(false)
 
   const { effectiveSetting, hiddenCount } = useMemo(() => {
+    if (isOpenCode && openCodeAuth?.ok) {
+      let total = 0
+      let kept = 0
+      const filteredGroups = setting.groups
+        .map((g) => {
+          const opts = g.options.filter((opt) => {
+            total += 1
+            const ok =
+              opt.value === setting.currentValue ||
+              isOpenCodeModelAuthenticated(opt.value, openCodeAuth.providers)
+            if (ok) kept += 1
+            return ok
+          })
+          return { ...g, options: opts }
+        })
+        .filter((g) => g.options.length > 0)
+      const hidden = Math.max(0, total - kept)
+      if (showUnauthOpenCode || hidden === 0 || kept === 0) {
+        return { effectiveSetting: setting, hiddenCount: hidden }
+      }
+      return {
+        effectiveSetting: { ...setting, groups: filteredGroups },
+        hiddenCount: hidden,
+      }
+    }
+
     if (
       !isCursor ||
       !cursorPlan?.ok ||
@@ -1080,7 +1169,15 @@ function ModelSetting({
       },
       hiddenCount: hidden,
     }
-  }, [cursorPlan, isCursor, setting, showAllCursorModels])
+  }, [
+    cursorPlan,
+    isCursor,
+    isOpenCode,
+    openCodeAuth,
+    setting,
+    showAllCursorModels,
+    showUnauthOpenCode,
+  ])
 
   const commit = (value: string) => {
     if (value !== setting.currentValue) onChange(setting.target, value)
@@ -1110,6 +1207,33 @@ function ModelSetting({
                 {showAllCursorModels
                   ? "仅显示可用"
                   : `展开全部 (+${hiddenCount})`}
+              </button>
+            ) : null}
+          </div>
+        ) : isOpenCode && openCodeAuth?.ok ? (
+          <div className="flex shrink-0 items-center gap-1">
+            <Badge
+              variant="secondary"
+              className={cn(
+                "h-4.5 px-1.5 text-[10px] font-medium",
+                openCodeAuth.authenticated
+                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300"
+                  : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+              )}
+            >
+              {openCodeAuth.authenticated
+                ? `已认证 ${openCodeAuth.providers.length} 源`
+                : "未认证"}
+            </Badge>
+            {hiddenCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowUnauthOpenCode((v) => !v)}
+                className="rounded px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              >
+                {showUnauthOpenCode
+                  ? "隐藏未认证"
+                  : `显示未认证 (+${hiddenCount})`}
               </button>
             ) : null}
           </div>

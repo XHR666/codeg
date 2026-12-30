@@ -27,6 +27,7 @@ import { formatConversationTitle } from "@/lib/conversation-title"
 import { ConversationHeaderFolderPicker } from "@/components/chat/conversation-context-bar"
 import { GroupChatStudioDialog } from "@/components/chat/group-chat-studio-dialog"
 import { GeminiWebHandoffDialog } from "@/components/chat/gemini-web-handoff-dialog"
+import { requestComposerDraft } from "@/lib/extensions/composer-draft"
 import { useAppWorkspaceStore } from "@/stores/app-workspace-store"
 import { useTabActions } from "@/contexts/tab-context"
 import { getRuntimeSession } from "@/stores/conversation-runtime-store"
@@ -518,13 +519,34 @@ export const ConversationDetailHeader = memo(function ConversationDetailHeader({
           open={geminiWebOpen}
           onOpenChange={setGeminiWebOpen}
           initialContext={displayTitle ? `主题：${displayTitle}\n` : ""}
-          onInsertBack={(reply) => {
-            void navigator.clipboard?.writeText(reply).catch(() => {})
-            toast.success(
-              isZh
-                ? "已复制到剪贴板，可直接粘贴到当前对话"
-                : "Copied Gemini reply to clipboard"
-            )
+          onInsertBack={(reply, model) => {
+            const formatted = `[Gemini Web · ${model.toUpperCase()} 协作结论]\n${reply}`
+            const inserted =
+              (conversationId !== null &&
+                requestComposerDraft(
+                  { kind: "conversation", conversationId },
+                  formatted,
+                  "codeg.gemini-web"
+                )) ||
+              requestComposerDraft(
+                { kind: "active" },
+                formatted,
+                "codeg.gemini-web"
+              )
+            if (inserted) {
+              toast.success(
+                isZh
+                  ? `已将 Gemini (${model.toUpperCase()}) 结论格式化插入当前输入框`
+                  : `Inserted formatted Gemini (${model.toUpperCase()}) reply into composer`
+              )
+            } else {
+              void navigator.clipboard?.writeText(formatted).catch(() => {})
+              toast.success(
+                isZh
+                  ? "已复制到剪贴板，可直接粘贴到当前对话"
+                  : "Copied formatted Gemini reply to clipboard"
+              )
+            }
           }}
         />
       ) : null}

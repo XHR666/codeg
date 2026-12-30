@@ -13,8 +13,10 @@ import {
   Send,
   Settings2,
   Sparkles,
+  Square,
   Trash2,
   Users,
+  Wrench,
   X,
 } from "lucide-react"
 import { useLocale } from "next-intl"
@@ -66,7 +68,8 @@ interface GroupMessage {
   mentions: string[]
   targetAgentTypes?: string[]
   isBroadcast?: boolean
-  status: "thinking" | "done" | "error"
+  status: "thinking" | "done" | "error" | "cancelled"
+  toolSummary?: string
   isSeed?: boolean
   createdAt: string
 }
@@ -171,6 +174,8 @@ export function GroupChatStudioDialog({
 
   // Composer state
   const [inputText, setInputText] = useState("")
+  const [relayMode, setRelayMode] = useState<"parallel" | "sequential_relay">("parallel")
+  const [cancellingMember, setCancellingMember] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const [mentionPopupOpen, setMentionPopupOpen] = useState(false)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -254,24 +259,60 @@ export function GroupChatStudioDialog({
     }
   }, [defaultAgent, enabledAgents, fetchGroups, isZh, open, sourceConversation])
 
-  // Poll active group while any agent is thinking
+  // Real-time SSE live event stream for active group (with graceful poll fallback)
   useEffect(() => {
-    if (!open || !activeGroupId || !hasThinking) return
-    const timer = setInterval(() => {
-      void fetch(`/api/custom/groups/${encodeURIComponent(activeGroupId)}`, {
-        cache: "no-store",
-      })
-        .then((r) => r.json())
-        .then((data) => {
-          if (data?.ok && data.group) {
-            setGroups((prev) =>
-              prev.map((g) => (g.id === data.group.id ? data.group : g))
-            )
+    if (!open || !activeGroupId) return
+    let fallbackTimer: ReturnType<typeof setInterval> | null = null
+    let es: EventSource | null = null
+    const startFallbackPoll = () => {
+      if (fallbackTimer) return
+      fallbackTimer = setInterval(() => {
+        void fetch(`/api/custom/groups/${encodeURIComponent(activeGroupId)}`, {
+          cache: "no-store",
+        })
+          .then((r) => r.json())
+          .then((data) => {
+            if (data?.ok && data.group) {
+              setGroups((prev) =>
+                prev.map((g) => (g.id === data.group.id ? data.group : g))
+              )
+            }
+          })
+          .catch(() => {})
+      }, 1500)
+    }
+
+    if (typeof EventSource !== "undefined") {
+      try {
+        es = new EventSource(
+          `/api/custom/groups/${encodeURIComponent(activeGroupId)}/events`
+        )
+        es.addEventListener("group", (ev) => {
+          try {
+            const parsed = JSON.parse((ev as MessageEvent).data)
+            if (parsed?.ok && parsed.group) {
+              setGroups((prev) =>
+                prev.map((g) => (g.id === parsed.group.id ? parsed.group : g))
+              )
+            }
+          } catch {
+            // ignore malformed event
           }
         })
-        .catch(() => {})
-    }, 1500)
-    return () => clearInterval(timer)
+        es.onerror = () => {
+          if (hasThinking) startFallbackPoll()
+        }
+      } catch {
+        if (hasThinking) startFallbackPoll()
+      }
+    } else if (hasThinking) {
+      startFallbackPoll()
+    }
+
+    return () => {
+      es?.close()
+      if (fallbackTimer) clearInterval(fallbackTimer)
+    }
   }, [activeGroupId, hasThinking, open])
 
   // Auto-scroll timeline on new messages
@@ -498,6 +539,27 @@ export function GroupChatStudioDialog({
     textareaRef.current?.focus()
   }
 
+  const handleCancelMember = async (agentType: AgentType) => {
+    if (!activeGroup) return
+    setCancellingMember(agentType)
+    try {
+      const res = await fetch(
+        `/api/custom/groups/${encodeURIComponent(activeGroup.id)}/members/${encodeURIComponent(agentType)}/cancel`,
+        { method: "POST" }
+      )
+      const data = await res.json().catch(() => null)
+      if (res.ok && data?.ok && data.group) {
+        setGroups((prev) =>
+          prev.map((g) => (g.id === data.group.id ? data.group : g))
+        )
+      }
+    } catch {
+      // ignore transient network error
+    } finally {
+      setCancellingMember(null)
+    }
+  }
+
   const handleSend = async () => {
     if (!activeGroup || sending) return
     const text = inputText.trim()
@@ -510,7 +572,7 @@ export function GroupChatStudioDialog({
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({ text, relayMode }),
         }
       )
       const data = await res.json().catch(() => null)
@@ -1107,9 +1169,25 @@ export function GroupChatStudioDialog({
                                 {msg.senderName}
                               </span>
                               {msg.status === "thinking" ? (
-                                <span className="inline-flex items-center gap-1 text-[10px] text-primary">
+                                <span className="inline-flex items-center gap-1.5 text-[10px] text-primary">
                                   <Loader2 className="size-3 animate-spin" />
-                                  {isZh ? "思考中…" : "Thinking…"}
+                                  {isZh ? "流式生成中…" : "Streaming…"}
+                                  {msg.agentType ? (
+                                    <button
+                                      type="button"
+                                      disabled={cancellingMember === msg.agentType}
+                                      onClick={() => void handleCancelMember(msg.agentType!)}
+                                      className="inline-flex items-center gap-0.5 rounded border border-destructive/30 bg-destructive/10 px-1.5 py-0.2 text-[10px] font-medium text-destructive transition-colors hover:bg-destructive/20"
+                                    >
+                                      <Square className="size-2.5 fill-current" />
+                                      {isZh ? "停止" : "Stop"}
+                                    </button>
+                                  ) : null}
+                                </span>
+                              ) : null}
+                              {msg.status === "cancelled" ? (
+                                <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
+                                  {isZh ? "已停止" : "Stopped"}
                                 </span>
                               ) : null}
                               {msg.status === "error" ? (
@@ -1119,6 +1197,12 @@ export function GroupChatStudioDialog({
                                 </span>
                               ) : null}
                             </div>
+                            {msg.toolSummary ? (
+                              <div className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-muted/40 px-2 py-0.5 text-[10px] text-muted-foreground">
+                                <Wrench className="size-2.5 shrink-0" />
+                                <span className="truncate">{msg.toolSummary}</span>
+                              </div>
+                            ) : null}
                             <div
                               className={cn(
                                 "rounded-2xl rounded-tl-sm border bg-card px-3.5 py-2.5 text-xs leading-relaxed whitespace-pre-wrap",
@@ -1189,29 +1273,62 @@ export function GroupChatStudioDialog({
                     </div>
                   ) : null}
 
-                  <div className="mb-1.5 flex flex-wrap items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => insertMention("所有人")}
-                      className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground"
-                    >
-                      <AtSign className="size-2.5" />
-                      {isZh ? "所有人" : "all"}
-                    </button>
-                    {activeGroup.members.map((m) => (
+                  <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="flex flex-wrap items-center gap-1">
                       <button
-                        key={m.agentType}
                         type="button"
-                        onClick={() => insertMention(m.displayName)}
+                        onClick={() => insertMention("所有人")}
                         className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground"
                       >
-                        <span
-                          className="size-1.5 rounded-full"
-                          style={{ backgroundColor: m.color }}
-                        />
-                        @{m.displayName}
+                        <AtSign className="size-2.5" />
+                        {isZh ? "所有人" : "all"}
                       </button>
-                    ))}
+                      {activeGroup.members.map((m) => (
+                        <button
+                          key={m.agentType}
+                          type="button"
+                          onClick={() => insertMention(m.displayName)}
+                          className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/40 px-2 py-0.5 text-[10px] font-medium text-muted-foreground transition-colors hover:border-primary/40 hover:bg-muted hover:text-foreground"
+                        >
+                          <span
+                            className="size-1.5 rounded-full"
+                            style={{ backgroundColor: m.color }}
+                          />
+                          @{m.displayName}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="inline-flex rounded-full border border-border bg-muted/30 p-0.5 text-[10px]">
+                      <button
+                        type="button"
+                        onClick={() => setRelayMode("parallel")}
+                        className={cn(
+                          "rounded-full px-2 py-0.5 transition-colors",
+                          relayMode === "parallel"
+                            ? "bg-primary font-medium text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {isZh ? "并发回复" : "Parallel"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setRelayMode("sequential_relay")}
+                        title={
+                          isZh
+                            ? "按成员顺序执行：后一位自动承接前一位的完整输出（适合开发→评审接力）"
+                            : "Run sequentially so each agent receives the previous member's reply"
+                        }
+                        className={cn(
+                          "rounded-full px-2 py-0.5 transition-colors",
+                          relayMode === "sequential_relay"
+                            ? "bg-primary font-medium text-primary-foreground"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {isZh ? "顺序接力" : "Relay"}
+                      </button>
+                    </div>
                   </div>
 
                   <div className="flex items-end gap-2">

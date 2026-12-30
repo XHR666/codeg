@@ -57,6 +57,14 @@ interface GatewayStatus {
   rateLimitBlocked: number
   pluginsUp: boolean
   coreUp: boolean
+  tlsEnabled?: boolean
+  tlsActive?: boolean
+  tlsPort?: number
+  tlsBindAddr?: string
+  tlsMinVersion?: string
+  tlsPqMode?: string
+  strictTunnelFailClosed?: boolean
+  wsOriginGuard?: boolean
 }
 
 interface CreatedTokenReveal {
@@ -98,6 +106,7 @@ export function LanGatewaySection({
   const [unavailable, setUnavailable] = useState(false)
   const [loading, setLoading] = useState(true)
   const [togglingLan, setTogglingLan] = useState(false)
+  const [togglingTls, setTogglingTls] = useState(false)
 
   // Selected LAN IP for QR & direct URL
   const [selectedIp, setSelectedIp] = useState<string>("")
@@ -195,6 +204,37 @@ export function LanGatewaySection({
     }
   }
 
+  const handleToggleTls = async (next: boolean) => {
+    if (!status || togglingTls) return
+    setTogglingTls(true)
+    try {
+      const res = await fetch("/api/gateway/config", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ tlsEnabled: next }),
+      })
+      const data = await res.json().catch(() => null)
+      if (!res.ok || !data?.ok) {
+        throw new Error(data?.error || `HTTP ${res.status}`)
+      }
+      const tp = data.tlsPort ?? status.tlsPort ?? port + 355
+      toast.success(
+        next
+          ? isZh
+            ? `已开启局域网 PQ-HTTPS 加密端口 :${tp}（TLS 1.3 · ML-KEM-768+X25519），原 :${port} 保持兼容`
+            : `Enabled LAN PQ-HTTPS on :${tp} (TLS 1.3 · X25519MLKEM768+X25519)`
+          : isZh
+            ? "已关闭局域网独立 PQ-HTTPS 端口"
+            : "Disabled dedicated LAN PQ-HTTPS listener"
+      )
+      setTimeout(() => void loadStatus(), 350)
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err))
+    } finally {
+      setTogglingTls(false)
+    }
+  }
+
   const handleCreateToken = async () => {
     if (creating) return
     setCreating(true)
@@ -281,11 +321,15 @@ export function LanGatewaySection({
 
   const activeHost = selectedIp || status?.lanIps?.[0] || "127.0.0.1"
   const port = status?.port ?? 3088
-  const baseLanUrl = `http://${activeHost}:${port}`
+  const tlsActive = Boolean(status?.tlsActive)
+  const tlsPort = status?.tlsPort ?? port + 355
+  const lanScheme = tlsActive ? "https" : "http"
+  const lanEffectivePort = tlsActive ? tlsPort : port
+  const baseLanUrl = `${lanScheme}://${activeHost}:${lanEffectivePort}`
   const revealDirectUrl = useMemo(() => {
     if (!reveal) return ""
-    return `http://${activeHost}:${port}/?token=${encodeURIComponent(reveal.token)}`
-  }, [activeHost, port, reveal])
+    return `${lanScheme}://${activeHost}:${lanEffectivePort}/?token=${encodeURIComponent(reveal.token)}`
+  }, [activeHost, lanEffectivePort, lanScheme, reveal])
 
   if (unavailable && !loading) {
     // Gracefully absent in desktop-only Tauri mode or unit tests without gateway
@@ -409,6 +453,46 @@ export function LanGatewaySection({
                   : `Active (${status.rateLimitBlocked} blocked)`}
               </span>
             </div>
+          </div>
+        </div>
+
+        {/* Post-Quantum TLS 1.3 Dedicated LAN HTTPS Toggle & Security Status */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5 text-xs">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <ShieldCheck className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="font-medium text-foreground">
+                {isZh ? "局域网抗量子 HTTPS（独立加密端口）" : "LAN Post-Quantum HTTPS (Dedicated Port)"}
+              </span>
+              <Badge variant="outline" className="font-mono text-[10px]">
+                {status.tlsMinVersion || "TLSv1.3"} · {status.tlsPqMode || "X25519MLKEM768+X25519"}
+              </Badge>
+              {status.wsOriginGuard ? (
+                <Badge variant="secondary" className="text-[10px]">
+                  {isZh ? "WS 同源校验" : "WS Origin Guard"}
+                </Badge>
+              ) : null}
+            </div>
+            <p className="text-[11px] leading-relaxed text-muted-foreground">
+              {tlsActive
+                ? isZh
+                  ? `已监听 ${status.tlsBindAddr || `:${tlsPort}`}，下方直达链接与二维码已自动切为 https://（自签证书首次访问需在浏览器确认；也可通过 CODEG_TLS_CERT / CODEG_TLS_KEY 指定自有证书），原 :${port} 保持兼容本机与 Cloudflare 隧道。`
+                  : `Listening on ${status.tlsBindAddr || `:${tlsPort}`}. Direct links now use https:// while :${port} stays available for loopback & Cloudflare Tunnel.`
+                : isZh
+                  ? `开启后将在 :${tlsPort} 启动 Go 1.24 原生 ML-KEM-768 + X25519 加密端口，不影响 :${port} 回环及 Cloudflare 隧道。`
+                  : `Enables a dedicated Go 1.24 X25519MLKEM768+X25519 TLS 1.3 port on :${tlsPort} without disrupting :${port}.`}
+            </p>
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <span className="text-[11px] text-muted-foreground">
+              {tlsActive ? `:${tlsPort}` : isZh ? "未启用" : "Off"}
+            </span>
+            <Switch
+              checked={Boolean(status.tlsEnabled)}
+              disabled={togglingTls}
+              onCheckedChange={(v) => void handleToggleTls(v)}
+              aria-label={isZh ? "局域网抗量子 HTTPS" : "LAN Post-Quantum HTTPS"}
+            />
           </div>
         </div>
 

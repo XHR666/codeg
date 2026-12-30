@@ -28,6 +28,37 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  gateway-and-sidecar:
+    name: Go Gateway & Sidecar Unit Tests
+    if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Go Gateway test & vet
+        working-directory: gateway
+        run: |
+          go test -v ./...
+          go vet ./...
+
+      - name: Sidecar tests & shell syntax check
+        run: |
+          bash -n sidecar/codeg-web.sh
+          bash -n install.sh
+          node --check sidecar/server.mjs
+          node --test sidecar/*.test.mjs
+
   frontend:
     name: Frontend (lint + vitest + build)
     if: ${{ !startsWith(github.event.head_commit.message, '# Release version') }}

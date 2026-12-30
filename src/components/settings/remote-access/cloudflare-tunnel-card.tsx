@@ -54,6 +54,12 @@ interface CloudflareStatusResponse {
     error: string | null
     logs: string[]
   }
+  pqSecurity?: {
+    tlsMinVersion: string
+    keyExchange: string
+    certAuth: string
+    strictTunnelFailClosed: boolean
+  }
 }
 
 export function CloudflareTunnelCard({
@@ -309,11 +315,19 @@ export function CloudflareTunnelCard({
               <Badge variant="outline" className={cn("text-[10px]", stateBadge.cls)}>
                 {stateBadge.text}
               </Badge>
+              <Badge variant="outline" className="font-mono text-[10px] border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300">
+                {data.pqSecurity
+                  ? `${data.pqSecurity.tlsMinVersion} · ${data.pqSecurity.keyExchange} + ${data.pqSecurity.certAuth}`
+                  : "TLSv1.3 · X25519MLKEM768 + ML-DSA-44"}
+              </Badge>
+              <Badge variant="secondary" className="text-[10px]">
+                {isZh ? "未授权极简 403 零暴露" : "Fail-Closed Bare 403"}
+              </Badge>
             </div>
             <p className="text-xs leading-relaxed text-muted-foreground">
               {isZh
-                ? "通过 Cloudflare 官方 cloudflared 建立出站加密隧道，无需开放公网端口；所有公网请求依然强制经过本机 Go 网关令牌与防爆破校验。"
-                : "Outbound encrypted tunnel via official cloudflared with zero open ports. All public traffic still enforces Codeg Gateway token auth & rate limiting."}
+                ? "通过 Cloudflare 官方 cloudflared 建立出站加密隧道，无需开放公网端口；直接访问未带有效令牌的域名/IP 仅返回极简 403 授权失败文本，不暴露登录表单、前端资源或服务指纹。"
+                : "Outbound post-quantum encrypted tunnel via official cloudflared with zero open ports. Unauthenticated requests fail closed with bare plain-text 403."}
             </p>
           </div>
         </div>

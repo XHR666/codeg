@@ -10,13 +10,13 @@ on:
       arch:
         description: "Target Linux architecture(s) to build"
         type: choice
-        default: "arm64"
+        default: "both"
         options:
+          - both
           - arm64
           - x64
-          - both
       tag:
-        description: "Optional GitHub Release tag (e.g. release-v0.60.1-linux.1). Leave empty to only upload workflow artifacts."
+        description: "Optional GitHub Release tag (e.g. release-v0.60.1-linux.4). Leave empty to only upload workflow artifacts."
         required: false
         default: ""
 
@@ -35,10 +35,44 @@ concurrency:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # 1. Build static Next.js frontend ONCE (~2m) and emit target matrix JSON
+  # 0. Fast Edge Gateway (Go 1.24) + Sidecar (Node 24) Verification Gate (~15s)
+  # ---------------------------------------------------------------------------
+  verify-edge-sidecar:
+    name: Verify Go Gateway & Sidecar Tests
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Go 1.24
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: Setup Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Run Go Gateway unit tests & vet
+        working-directory: gateway
+        run: |
+          go test -v ./...
+          go vet ./...
+
+      - name: Run Sidecar unit tests & syntax checks
+        run: |
+          bash -n sidecar/codeg-web.sh
+          bash -n install.sh
+          node --check sidecar/server.mjs
+          node --test sidecar/*.test.mjs
+
+  # ---------------------------------------------------------------------------
+  # 1. Build static Next.js frontend ONCE (~5m) and emit target matrix JSON
   # ---------------------------------------------------------------------------
   build-web:
     name: Build Static Web Frontend
+    needs: [verify-edge-sidecar]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.pkg.outputs.version }}
@@ -70,7 +104,7 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          INPUT_ARCH: ${{ inputs.arch || 'arm64' }}
+          INPUT_ARCH: ${{ inputs.arch || 'both' }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
           INPUT_TAG: ${{ inputs.tag || '' }}
@@ -82,22 +116,22 @@ jobs:
           else
             TAG="$INPUT_TAG"
           fi
-          ARCH_CHOICE="arm64"
+          ARCH_CHOICE="both"
           if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ -n "$INPUT_ARCH" ]; then
             ARCH_CHOICE="$INPUT_ARCH"
           fi
           case "$ARCH_CHOICE" in
             arm64)
-              MATRIX='[{"arch":"arm64","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64"}]'
+              MATRIX='[{"arch":"arm64","runner":"ubuntu-24.04-arm","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64","mold_arch":"aarch64"}]'
               ;;
             x64)
-              MATRIX='[{"arch":"x64","rust_target":"x86_64-unknown-linux-gnu","goarch":"amd64"}]'
+              MATRIX='[{"arch":"x64","runner":"ubuntu-22.04","rust_target":"x86_64-unknown-linux-gnu","goarch":"amd64","mold_arch":"x86_64"}]'
               ;;
             both)
-              MATRIX='[{"arch":"arm64","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64"},{"arch":"x64","rust_target":"x86_64-unknown-linux-gnu","goarch":"amd64"}]'
+              MATRIX='[{"arch":"arm64","runner":"ubuntu-24.04-arm","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64","mold_arch":"aarch64"},{"arch":"x64","runner":"ubuntu-22.04","rust_target":"x86_64-unknown-linux-gnu","goarch":"amd64","mold_arch":"x86_64"}]'
               ;;
             *)
-              MATRIX='[{"arch":"arm64","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64"}]'
+              MATRIX='[{"arch":"arm64","runner":"ubuntu-24.04-arm","rust_target":"aarch64-unknown-linux-gnu","goarch":"arm64","mold_arch":"aarch64"}]'
               ;;
           esac
 
@@ -124,15 +158,13 @@ jobs:
           retention-days: 7
 
   # ---------------------------------------------------------------------------
-  # 2. Fast Linux Binary Build (NO QEMU, mold linker, rust-cache, Go 1.24)
-  #    Uses ubuntu-22.04 x86_64 native cross-compilation for glibc >= 2.35
-  #    compatibility and $0 runner cost on both Private and Public repos.
-  #    Once Public, arm64 can optionally use `runs-on: ubuntu-24.04-arm`.
+  # 2. Fast Native Linux Binary Build (ubuntu-24.04-arm for arm64, ubuntu-22.04
+  #    for x64, native mold linker, rust-cache, Go 1.24)
   # ---------------------------------------------------------------------------
   build-linux:
     name: Build Linux ${{ matrix.arch }}
-    needs: build-web
-    runs-on: ubuntu-22.04
+    needs: [build-web]
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
@@ -148,9 +180,9 @@ jobs:
 
       - name: Free disk space & enlarge swap for parallel Rust linking
         run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL || true
           sudo swapoff -a || true
-          sudo rm -f /mnt/swapfile /swapfile
+          sudo rm -f /mnt/swapfile /swapfile || true
           sudo fallocate -l 12G /swapfile
           sudo chmod 600 /swapfile
           sudo mkswap /swapfile
@@ -166,7 +198,7 @@ jobs:
         uses: swatinem/rust-cache@v2
         with:
           workspaces: "./src-tauri -> target"
-          shared-key: linux-${{ matrix.arch }}-fast-v1
+          shared-key: linux-${{ matrix.arch }}-native-v2
           cache-on-failure: "true"
 
       - name: Setup Go 1.24 (for codeg-gateway)
@@ -175,79 +207,47 @@ jobs:
           go-version: "1.24"
           cache: false
 
-      - name: Install mold fast linker & target toolchain (${{ matrix.arch }})
+      - name: Install native mold linker & OpenSSL dev (${{ matrix.arch }})
         shell: bash
         run: |
           set -euo pipefail
           curl -fL --retry 3 \
-            https://github.com/rui314/mold/releases/download/v2.34.1/mold-2.34.1-x86_64-linux.tar.gz \
+            "https://github.com/rui314/mold/releases/download/v2.34.1/mold-2.34.1-${{ matrix.mold_arch }}-linux.tar.gz" \
             -o /tmp/mold.tar.gz
           sudo mkdir -p /opt/mold /opt/mold-ld
           sudo tar xzf /tmp/mold.tar.gz -C /opt/mold --strip-components=1
           sudo ln -sf /opt/mold/bin/mold /usr/local/bin/mold
           sudo ln -sf /opt/mold/bin/mold /usr/local/bin/ld.mold
           sudo ln -sf /opt/mold/bin/mold /opt/mold-ld/ld
-          sudo ln -sf /opt/mold/bin/mold /opt/mold-ld/aarch64-linux-gnu-ld
-          sudo ln -sf /opt/mold/bin/mold /opt/mold-ld/x86_64-linux-gnu-ld
           rm -f /tmp/mold.tar.gz
           mold --version
 
-          if [ "${{ matrix.arch }}" = "arm64" ]; then
-            printf '%s\n' \
-              'deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy main restricted universe multiverse' \
-              'deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy-updates main restricted universe multiverse' \
-              'deb [arch=amd64] http://archive.ubuntu.com/ubuntu jammy-backports main restricted universe multiverse' \
-              'deb [arch=amd64] http://security.ubuntu.com/ubuntu jammy-security main restricted universe multiverse' \
-              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy main restricted universe multiverse' \
-              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-updates main restricted universe multiverse' \
-              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-backports main restricted universe multiverse' \
-              'deb [arch=arm64] http://ports.ubuntu.com/ubuntu-ports jammy-security main restricted universe multiverse' \
-              > /tmp/sources.list
-            sudo mv /etc/apt/sources.list /etc/apt/sources.list.default
-            sudo mv /tmp/sources.list /etc/apt/sources.list
-            sudo dpkg --add-architecture arm64
-            sudo apt-get update
-            sudo apt-get install -y --only-upgrade libssl3
-            sudo apt-get install -y \
-              gcc-aarch64-linux-gnu \
-              g++-aarch64-linux-gnu \
-              libssl-dev:arm64 \
-              pkg-config
+          sudo apt-get update
+          sudo apt-get install -y build-essential libssl-dev pkg-config
 
-            if echo 'int main(){return 0;}' | aarch64-linux-gnu-gcc -x c - -B/opt/mold-ld -o /tmp/smoke-arm64 && file /tmp/smoke-arm64 | grep -qi aarch64; then
+          if echo 'int main(){return 0;}' | gcc -x c - -B/opt/mold-ld -o /tmp/smoke-bin && /tmp/smoke-bin; then
+            if [ "${{ matrix.arch }}" = "arm64" ]; then
               echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-B/opt/mold-ld" >> "$GITHUB_ENV"
-              echo "Enabled mold linker for aarch64-unknown-linux-gnu"
             else
-              echo "WARN: mold smoke test failed for arm64; falling back to GNU ld"
-            fi
-            rm -f /tmp/smoke-arm64
-          else
-            sudo apt-get update
-            sudo apt-get install -y libssl-dev pkg-config
-            if echo 'int main(){return 0;}' | gcc -x c - -B/opt/mold-ld -o /tmp/smoke-x64 && file /tmp/smoke-x64 | grep -qi x86-64; then
               echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-B/opt/mold-ld" >> "$GITHUB_ENV"
-              echo "Enabled mold linker for x86_64-unknown-linux-gnu"
             fi
-            rm -f /tmp/smoke-x64
+            echo "Enabled native mold linker for ${{ matrix.rust_target }}"
+          else
+            echo "WARN: mold smoke test failed; falling back to default linker"
           fi
+          rm -f /tmp/smoke-bin
 
       - name: Compile Rust binaries (codeg-server, codeg-mcp, codeg-cli)
         working-directory: src-tauri
         shell: bash
         run: |
           set -euo pipefail
-          if [ "${{ matrix.arch }}" = "arm64" ]; then
-            export CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc
-            export PKG_CONFIG_ALLOW_CROSS=1
-            export PKG_CONFIG_PATH=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
-            export PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig:/usr/share/pkgconfig
-            export PKG_CONFIG_SYSROOT_DIR=/usr/aarch64-linux-gnu
-            export CC_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc
-            export CXX_aarch64_unknown_linux_gnu=aarch64-linux-gnu-g++
-            export AR_aarch64_unknown_linux_gnu=aarch64-linux-gnu-gcc-ar
-          fi
           cargo build --release --target "${{ matrix.rust_target }}" --no-default-features --features server-bin --bin codeg-server
           cargo build --release --target "${{ matrix.rust_target }}" -p codeg-mcp -p codeg-cli
+
+      - name: Run Rust wallpaper submodule unit tests
+        working-directory: src-tauri
+        run: cargo test --release --target "${{ matrix.rust_target }}" --lib --no-default-features --features server-bin web::handlers::wallpaper::tests
 
       - name: Compile Go Edge Security Gateway (codeg-gateway)
         working-directory: gateway
@@ -276,7 +276,9 @@ jobs:
           chmod +x "${PKG_DIR}/bin/"*
 
           tar xzf dist-web/codeg-web-static.tar.gz -C "${PKG_DIR}/share"
-          cp sidecar/server.mjs sidecar/installer.mjs sidecar/cloudflare.mjs sidecar/overlay.css "${PKG_DIR}/share/sidecar/"
+          cp sidecar/server.mjs sidecar/installer.mjs sidecar/cloudflare.mjs sidecar/webloader.mjs sidecar/storage-and-auth.mjs sidecar/overlay.css "${PKG_DIR}/share/sidecar/"
+          cp -a sidecar/wallpaper-renderer "${PKG_DIR}/share/sidecar/"
+          cp THIRD-PARTY.md "${PKG_DIR}/share/"
 
           file "${PKG_DIR}/bin/codeg-server" "${PKG_DIR}/bin/codeg-gateway"
 
@@ -322,7 +324,7 @@ jobs:
         run: |
           set -euo pipefail
           PUB_DATE="$(date -u +"%Y-%m-%dT%H:%M:%SZ")"
-          printf '{\n  "version": "%s",\n  "tag": "%s",\n  "notes": "Codeg Linux Self-Hosted Edition (%s, base v%s): Native Rust Wallpaper Engine, Go Edge LAN Gateway (default port 3088), Detached Background Official CLI & ACP Installer, Default Presets (CodeBuddy Global/CN, Qoder Global/CN, Muse Code), and Multi-Agent Group Chat.",\n  "pub_date": "%s"\n}\n' \
+          printf '{\n  "version": "%s",\n  "tag": "%s",\n  "notes": "Codeg Linux Self-Hosted Edition (%s, base v%s): Native Rust Wallpaper Engine + Built-in MIT WebGL Scene Renderer, Instant WS Cross-Device Sync, Go 1.24 PQ-TLS 1.3 Gateway (X25519MLKEM768 + fail-closed bare 403 + WS Origin guard), cloudflared 2026.12.2 (ML-DSA-44), Streaming/Relay Multi-Agent Group Chat, OpenCode Auth Guard, Watchdog & Storage Cleanup.",\n  "pub_date": "%s"\n}\n' \
             "$VERSION" "$TAG" "$TAG" "$VERSION" "$PUB_DATE" > release-assets/latest.json
 
           ls -lh release-assets/

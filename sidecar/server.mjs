@@ -34,6 +34,13 @@ import { execFile, execFileSync } from "node:child_process";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { createInstallerManager } from "./installer.mjs";
 import { createCloudflareManager } from "./cloudflare.mjs";
+import { createWebloaderHandler } from "./webloader.mjs";
+import {
+  probeOpenCodeAuth,
+  queryLocalMonthlyTokenSpend,
+  getStorageSummary,
+  pruneStorageTarget,
+} from "./storage-and-auth.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -51,6 +58,9 @@ const MPW_PLUGIN_DIR =
 const MPW_ISOLATED_HOME = path.join(CODEG_DATA_DIR, "wallpaper-plugin-home");
 const MPW_ISOLATED_DATA = path.join(MPW_ISOLATED_HOME, ".wallpaper-plugin");
 const OVERLAY_CSS_PATH = path.join(__dirname, "overlay.css");
+const BUILTIN_RENDERER_DIR =
+  process.env.CODEG_WALLPAPER_RENDERER_DIR ||
+  path.join(__dirname, "wallpaper-renderer");
 const OVERRIDES_FILE = path.join(CODEG_DATA_DIR, "usage-plan-overrides.json");
 const GROUPS_FILE = path.join(CODEG_DATA_DIR, "multi-agent-groups.json");
 
@@ -1080,6 +1090,38 @@ async function resolveFolderIdForDir(workingDir, authHeader) {
   return null;
 }
 
+// Real-time SSE subscribers & active cancellable jobs for Multi-Agent Group Chat
+const groupSseClients = new Map(); // groupId -> Set<http.ServerResponse>
+const activeGroupJobs = new Map(); // `${groupId}:${agentType}` -> { cancelled, connectionId, placeholderMsgId }
+
+function broadcastGroupSnapshot(group) {
+  if (!group?.id) return;
+  const set = groupSseClients.get(group.id);
+  if (!set || set.size === 0) return;
+  const payload = `event: group\ndata: ${JSON.stringify({ ok: true, group })}\n\n`;
+  for (const client of Array.from(set)) {
+    try {
+      client.write(payload);
+    } catch {
+      set.delete(client);
+    }
+  }
+}
+
+function extractTurnToolSummary(turn) {
+  if (!turn || !Array.isArray(turn.blocks)) return "";
+  const names = [];
+  for (const b of turn.blocks) {
+    if (!b || typeof b !== "object") continue;
+    if (b.type === "tool_use" || b.type === "tool_call" || b.tool_name || b.name) {
+      const n = String(b.tool_name || b.name || b.title || "").trim();
+      if (n && !names.includes(n)) names.push(n);
+    }
+  }
+  if (names.length === 0) return "";
+  return `工具调用 (${names.length}): ${names.slice(-4).join(", ")}`;
+}
+
 function updateGroupMessage(groupId, msgId, patch) {
   const store = loadGroupsStore();
   const g = store.groups.find((x) => x.id === groupId);
@@ -1089,6 +1131,7 @@ function updateGroupMessage(groupId, msgId, patch) {
   Object.assign(msg, patch);
   g.updatedAt = new Date().toISOString();
   saveGroupsStore(store);
+  broadcastGroupSnapshot(g);
 }
 
 function updateGroupMemberState(groupId, agentType, patch) {
@@ -1099,6 +1142,7 @@ function updateGroupMemberState(groupId, agentType, patch) {
   if (!mem) return;
   Object.assign(mem, patch);
   saveGroupsStore(store);
+  broadcastGroupSnapshot(g);
 }
 
 async function dispatchMemberReply({
@@ -1111,7 +1155,11 @@ async function dispatchMemberReply({
   groupTitle,
   authHeader,
 }) {
+  const jobKey = `${groupId}:${member.agentType}`;
+  const jobState = { cancelled: false, connectionId: null, placeholderMsgId };
+  activeGroupJobs.set(jobKey, jobState);
   let connectionId = null;
+  let finalReplyText = "";
   try {
     let convId = member.conversationId;
     let resolvedFolderId = folderId;
@@ -1170,6 +1218,10 @@ async function dispatchMemberReply({
       30_000,
       authHeader
     );
+    jobState.connectionId = connectionId;
+    if (jobState.cancelled) {
+      return "";
+    }
 
     await callCoreApi(
       "/api/acp_prompt",
@@ -1184,14 +1236,23 @@ async function dispatchMemberReply({
       authHeader
     );
 
-    // Poll get_folder_conversation until the assistant turn settles
+    // Stream live updates to SSE clients at 600ms cadence until assistant turn settles
     const deadline = Date.now() + 180_000;
     let lastLiveText = "";
+    let lastToolSummary = "";
     let stableTicks = 0;
     let settled = false;
 
     while (Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 1400));
+      if (jobState.cancelled) {
+        settled = true;
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 600));
+      if (jobState.cancelled) {
+        settled = true;
+        break;
+      }
       let detail = null;
       try {
         detail = await callCoreApi(
@@ -1236,11 +1297,14 @@ async function dispatchMemberReply({
 
       if (newestAssistant) {
         const text = extractTurnText(newestAssistant);
-        if (text && text !== lastLiveText) {
-          lastLiveText = text;
+        const toolSummary = extractTurnToolSummary(newestAssistant);
+        if ((text && text !== lastLiveText) || (toolSummary && toolSummary !== lastToolSummary)) {
+          if (text) lastLiveText = text;
+          if (toolSummary) lastToolSummary = toolSummary;
           stableTicks = 0;
           updateGroupMessage(groupId, placeholderMsgId, {
-            text,
+            text: lastLiveText,
+            toolSummary: lastToolSummary || undefined,
             status: inFlight ? "thinking" : "done",
             updatedAt: new Date().toISOString(),
           });
@@ -1249,18 +1313,22 @@ async function dispatchMemberReply({
         }
 
         if (!inFlight && (text || newestAssistant.completed_at)) {
+          finalReplyText = text || "（该智能体已完成操作，未返回额外文本）";
           updateGroupMessage(groupId, placeholderMsgId, {
-            text: text || "（该智能体已完成操作，未返回额外文本）",
+            text: finalReplyText,
+            toolSummary: lastToolSummary || undefined,
             status: "done",
             updatedAt: new Date().toISOString(),
           });
           settled = true;
           break;
         }
-        // Fallback if backend leaves in_flight null/stale after 10s of identical completed text
-        if (newestAssistant.completed_at && text && stableTicks >= 2) {
+        // Fallback if backend leaves in_flight null/stale after identical completed text
+        if (newestAssistant.completed_at && text && stableTicks >= 3) {
+          finalReplyText = text;
           updateGroupMessage(groupId, placeholderMsgId, {
             text,
+            toolSummary: lastToolSummary || undefined,
             status: "done",
             updatedAt: new Date().toISOString(),
           });
@@ -1269,24 +1337,33 @@ async function dispatchMemberReply({
         }
       } else if (!inFlight && total > prevTurnCount) {
         stableTicks += 1;
-        if (stableTicks >= 4) break;
+        if (stableTicks >= 6) break;
       }
     }
 
-    if (!settled) {
+    if (!settled && !jobState.cancelled) {
+      finalReplyText = lastLiveText || "";
       updateGroupMessage(groupId, placeholderMsgId, {
         text: lastLiveText || "响应超时（180s），请检查该智能体的 CLI 登录状态或重试。",
+        toolSummary: lastToolSummary || undefined,
         status: lastLiveText ? "done" : "error",
         updatedAt: new Date().toISOString(),
       });
     }
+    return finalReplyText || lastLiveText;
   } catch (err) {
-    updateGroupMessage(groupId, placeholderMsgId, {
-      status: "error",
-      text: String((err && err.message) || err),
-      updatedAt: new Date().toISOString(),
-    });
+    if (!jobState.cancelled) {
+      updateGroupMessage(groupId, placeholderMsgId, {
+        status: "error",
+        text: String((err && err.message) || err),
+        updatedAt: new Date().toISOString(),
+      });
+    }
+    return "";
   } finally {
+    if (activeGroupJobs.get(jobKey) === jobState) {
+      activeGroupJobs.delete(jobKey);
+    }
     if (connectionId) {
       callCoreApi("/api/acp_disconnect", { connectionId, onlyIfIdle: true }, 5000, authHeader).catch(() => {});
     }
@@ -1466,6 +1543,76 @@ async function handleGroupsAPI(req, res, pathname) {
     return;
   }
 
+  if (action === "events" && req.method === "GET") {
+    const store = loadGroupsStore();
+    const group = store.groups.find((g) => g.id === groupId);
+    if (!group) {
+      sendJson(res, 404, { ok: false, error: "group not found" });
+      return;
+    }
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-cache, no-transform",
+      Connection: "keep-alive",
+      "X-Accel-Buffering": "no",
+    });
+    res.write(`event: group\ndata: ${JSON.stringify({ ok: true, group })}\n\n`);
+    let set = groupSseClients.get(groupId);
+    if (!set) {
+      set = new Set();
+      groupSseClients.set(groupId, set);
+    }
+    set.add(res);
+    const heartbeat = setInterval(() => {
+      try {
+        res.write(": ping\n\n");
+      } catch {
+        clearInterval(heartbeat);
+        set.delete(res);
+      }
+    }, 15_000);
+    req.on("close", () => {
+      clearInterval(heartbeat);
+      set.delete(res);
+      if (set.size === 0) groupSseClients.delete(groupId);
+    });
+    return;
+  }
+
+  if (action === "members" && parts[2] && parts[3] === "cancel" && req.method === "POST") {
+    const agentType = decodeURIComponent(parts[2]);
+    const jobKey = `${groupId}:${agentType}`;
+    const job = activeGroupJobs.get(jobKey);
+    if (job) {
+      job.cancelled = true;
+      if (job.connectionId) {
+        callCoreApi("/api/acp_cancel", { connectionId: job.connectionId }, 5000, authHeader).catch(() => {});
+      }
+      updateGroupMessage(groupId, job.placeholderMsgId, {
+        status: "cancelled",
+        text: "（已由用户手动停止该成员本轮输出）",
+        updatedAt: new Date().toISOString(),
+      });
+    } else {
+      // Mark any stale thinking message for this member as cancelled
+      const store = loadGroupsStore();
+      const g = store.groups.find((x) => x.id === groupId);
+      if (g) {
+        const stale = [...g.messages].reverse().find((m) => m.agentType === agentType && m.status === "thinking");
+        if (stale) {
+          updateGroupMessage(groupId, stale.id, {
+            status: "cancelled",
+            text: stale.text || "（已停止）",
+            updatedAt: new Date().toISOString(),
+          });
+        }
+      }
+    }
+    const latest = loadGroupsStore().groups.find((x) => x.id === groupId) || null;
+    sendJson(res, 200, { ok: true, group: latest });
+    return;
+  }
+
   if (action === "inject-prompt" && req.method === "POST") {
     try {
       const raw = await readRequestBody(req);
@@ -1602,13 +1749,34 @@ async function handleGroupsAPI(req, res, pathname) {
 
       group.updatedAt = new Date().toISOString();
       saveGroupsStore(store);
+      broadcastGroupSnapshot(group);
 
-      // Return immediately with placeholders, run ACP dispatches concurrently in background
-      sendJson(res, 200, { ok: true, group, routing });
+      const relayMode = body.relayMode === "sequential_relay" ? "sequential_relay" : "parallel";
+
+      // Return immediately with placeholders; run ACP dispatches concurrently or sequentially (relay)
+      sendJson(res, 200, { ok: true, group, routing, relayMode });
 
       if (!body.dryRun) {
-        for (const job of dispatchJobs) {
-          void dispatchMemberReply(job);
+        if (relayMode === "sequential_relay" && dispatchJobs.length > 1) {
+          void (async () => {
+            const relayHistory = [];
+            for (const job of dispatchJobs) {
+              if (relayHistory.length > 0) {
+                const handoffBlock = relayHistory
+                  .map((h) => `[本轮前序成员 ${h.name} 已完成的输出]:\n${h.text}`)
+                  .join("\n\n");
+                job.promptText = `${job.promptText}\n\n=== 顺序接力上下文（请基于前序成员输出继续评审/补充/执行） ===\n${handoffBlock}`;
+              }
+              const replyText = await dispatchMemberReply(job);
+              if (replyText) {
+                relayHistory.push({ name: job.member.displayName, text: replyText });
+              }
+            }
+          })();
+        } else {
+          for (const job of dispatchJobs) {
+            void dispatchMemberReply(job);
+          }
         }
       }
     } catch (err) {
@@ -1735,6 +1903,8 @@ async function main() {
   });
   cloudflare.restoreOnStartup();
 
+  const webloader = createWebloaderHandler({ rootDir: BUILTIN_RENDERER_DIR });
+
   const server = http.createServer((req, res) => {
     let urlObj;
     try {
@@ -1751,6 +1921,7 @@ async function main() {
         mode: "codeg-plugins",
         listen: `${PLUGINS_HOST}:${PLUGINS_PORT}`,
         upstream: `${UPSTREAM_HOST}:${UPSTREAM_PORT}`,
+        builtinSceneRenderer: webloader.isAvailable(),
         mpwLoaded,
         mpwLoadError,
         mpwRoutes: { exact: exactRoutes.size, prefix: prefixRoutes.length },
@@ -1761,6 +1932,17 @@ async function main() {
 
     if (pathname === "/sidecar/overlay.css") {
       serveStaticFile(res, OVERLAY_CSS_PATH, "text/css; charset=utf-8");
+      return;
+    }
+
+    // Built-in MIT WebGL Scene Wallpaper Renderer (/webloader/** & /shaders/**)
+    if (
+      webloader.isAvailable() &&
+      (pathname === "/webloader" ||
+        pathname.startsWith("/webloader/") ||
+        pathname.startsWith("/shaders/"))
+    ) {
+      webloader.handleRequest(req, res, pathname);
       return;
     }
 
@@ -1812,6 +1994,42 @@ async function main() {
           });
         return;
       }
+    }
+
+    if (pathname === "/api/custom/opencode-auth" && req.method === "GET") {
+      const force = urlObj.searchParams.get("refresh") === "1";
+      probeOpenCodeAuth(force)
+        .then((data) => sendJson(res, 200, data))
+        .catch((err) => sendJson(res, 500, { ok: false, error: String((err && err.message) || err) }));
+      return;
+    }
+
+    if (pathname === "/api/custom/local-token-spend" && req.method === "GET") {
+      const force = urlObj.searchParams.get("refresh") === "1";
+      queryLocalMonthlyTokenSpend(CODEG_DATA_DIR, force)
+        .then((data) => sendJson(res, 200, data))
+        .catch((err) => sendJson(res, 500, { ok: false, error: String((err && err.message) || err) }));
+      return;
+    }
+
+    if (pathname === "/api/custom/storage/summary" && req.method === "GET") {
+      try {
+        sendJson(res, 200, getStorageSummary(CODEG_DATA_DIR));
+      } catch (err) {
+        sendJson(res, 500, { ok: false, error: String((err && err.message) || err) });
+      }
+      return;
+    }
+
+    if (pathname === "/api/custom/storage/prune" && req.method === "POST") {
+      readRequestBody(req, 8192)
+        .then((raw) => {
+          const body = raw.length ? JSON.parse(raw.toString("utf8")) : {};
+          const result = pruneStorageTarget(CODEG_DATA_DIR, body);
+          sendJson(res, result.ok ? 200 : result.status || 400, result);
+        })
+        .catch((err) => sendJson(res, 400, { ok: false, error: String((err && err.message) || err) }));
+      return;
     }
 
     if (pathname === "/api/custom/groups" || pathname.startsWith("/api/custom/groups/")) {

@@ -23,12 +23,16 @@ DATA_DIR="${CODEG_DATA_DIR:-${HOME}/.local/share/codeg}"
 GATEWAY_PID_FILE="${DATA_DIR}/codeg-gateway.pid"
 PLUGINS_PID_FILE="${DATA_DIR}/codeg-plugins.pid"
 SERVER_PID_FILE="${DATA_DIR}/codeg-server.pid"
+WATCHDOG_PID_FILE="${DATA_DIR}/codeg-watchdog.pid"
 LEGACY_PID_FILE="${DATA_DIR}/codeg-web.pid"
 
 LOG_FILE="${DATA_DIR}/codeg-web.log"
 PLUGINS_LOG_FILE="${DATA_DIR}/codeg-plugins.log"
 GATEWAY_LOG_FILE="${DATA_DIR}/codeg-gateway.log"
+WATCHDOG_LOG_FILE="${DATA_DIR}/codeg-watchdog.log"
 CONF_FILE="${DATA_DIR}/codeg-web.env"
+LOG_MAX_BYTES="${CODEG_LOG_MAX_BYTES:-5242880}" # 5 MiB
+LOG_RETENTION_DAYS="${CODEG_LOG_RETENTION_DAYS:-7}"
 
 if [ -f "$CONF_FILE" ]; then
   set -a
@@ -57,7 +61,33 @@ is_pid_comm() {
     [ -r "/proc/${pid}/cmdline" ] && tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "sidecar/server.mjs"
     return $?
   fi
+  if [ "$want" = "codeg-watchdog" ]; then
+    [ -r "/proc/${pid}/cmdline" ] && tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null | grep -q "watchdog-loop"
+    return $?
+  fi
   [ -r "/proc/${pid}/comm" ] && [ "$(cat "/proc/${pid}/comm" 2>/dev/null)" = "$want" ]
+}
+
+rotate_log_if_needed() {
+  local f="$1"
+  [ -f "$f" ] || return 0
+  local sz
+  sz="$(stat -c %s "$f" 2>/dev/null || echo 0)"
+  if [ "${sz:-0}" -ge "$LOG_MAX_BYTES" ]; then
+    mv -f "$f" "${f}.1" 2>/dev/null || true
+    : > "$f"
+    chmod 600 "$f" 2>/dev/null || true
+  fi
+}
+
+rotate_and_prune_logs() {
+  rotate_log_if_needed "$LOG_FILE"
+  rotate_log_if_needed "$PLUGINS_LOG_FILE"
+  rotate_log_if_needed "$GATEWAY_LOG_FILE"
+  rotate_log_if_needed "$WATCHDOG_LOG_FILE"
+  if [ -d "${DATA_DIR}/logs" ]; then
+    find "${DATA_DIR}/logs" -maxdepth 1 -type f -name 'codeg-server.*.log' -mtime "+${LOG_RETENTION_DAYS}" -delete 2>/dev/null || true
+  fi
 }
 
 read_pid_file() {
@@ -231,6 +261,11 @@ start_gateway_edge() {
   CODEG_PLUGINS_HOST="127.0.0.1" \
   CODEG_PLUGINS_PORT="$PLUGINS_PORT" \
   CODEG_DATA_DIR="$DATA_DIR" \
+  CODEG_ENABLE_TLS="${CODEG_ENABLE_TLS:-}" \
+  CODEG_TLS_PORT="${CODEG_TLS_PORT:-}" \
+  CODEG_TLS_CERT="${CODEG_TLS_CERT:-}" \
+  CODEG_TLS_KEY="${CODEG_TLS_KEY:-}" \
+  CODEG_TLS_DEDICATED="${CODEG_TLS_DEDICATED:-}" \
   setsid "$GATEWAY_BIN" >> "$GATEWAY_LOG_FILE" 2>&1 < /dev/null &
   local new_pid=$!
   echo "$new_pid" > "$GATEWAY_PID_FILE"
@@ -269,6 +304,7 @@ cleanup_legacy() {
 cmd_start() {
   mkdir -p "$DATA_DIR"
   chmod 700 "$DATA_DIR" 2>/dev/null || true
+  rotate_and_prune_logs
   touch "$LOG_FILE" "$PLUGINS_LOG_FILE" "$GATEWAY_LOG_FILE"
   chmod 600 "$LOG_FILE" "$PLUGINS_LOG_FILE" "$GATEWAY_LOG_FILE" 2>/dev/null || true
 
@@ -279,10 +315,57 @@ cmd_start() {
 }
 
 cmd_stop() {
+  stop_one "codeg-watchdog" "$WATCHDOG_PID_FILE" "codeg-watchdog"
   stop_one "codeg-gateway" "$GATEWAY_PID_FILE" "codeg-gateway"
   stop_one "codeg-plugins" "$PLUGINS_PID_FILE" "codeg-plugins"
   cleanup_legacy
   stop_one "codeg-server" "$SERVER_PID_FILE" "codeg-server"
+}
+
+cmd_watchdog_start() {
+  mkdir -p "$DATA_DIR"
+  local wpid
+  wpid="$(read_pid_file "$WATCHDOG_PID_FILE")"
+  if is_pid_comm "$wpid" "codeg-watchdog"; then
+    echo "codeg-watchdog already running (PID=${wpid})"
+    return 0
+  fi
+  rm -f "$WATCHDOG_PID_FILE"
+  cmd_start
+  setsid "$0" watchdog-loop >> "$WATCHDOG_LOG_FILE" 2>&1 < /dev/null &
+  local new_wpid=$!
+  echo "$new_wpid" > "$WATCHDOG_PID_FILE"
+  echo "Started codeg-watchdog (PID=${new_wpid}, interval=15s)"
+}
+
+cmd_watchdog_stop() {
+  stop_one "codeg-watchdog" "$WATCHDOG_PID_FILE" "codeg-watchdog"
+}
+
+cmd_watchdog_loop() {
+  local tick=0
+  trap 'kill $(jobs -p) 2>/dev/null || true; exit 0' TERM INT
+  while true; do
+    sleep 15 &
+    wait $! || true
+    tick=$((tick + 1))
+    # Rotate/prune logs hourly (240 * 15s = 3600s)
+    if [ $((tick % 240)) -eq 0 ]; then
+      rotate_and_prune_logs
+    fi
+    if ! is_pid_comm "$(read_pid_file "$SERVER_PID_FILE")" "codeg-server"; then
+      echo "[$(date -Iseconds)] [watchdog] codeg-server down; restarting..."
+      start_server_backend || true
+    fi
+    if ! is_pid_comm "$(read_pid_file "$PLUGINS_PID_FILE")" "codeg-plugins"; then
+      echo "[$(date -Iseconds)] [watchdog] codeg-plugins down; restarting..."
+      start_plugins_service || true
+    fi
+    if ! is_pid_comm "$(read_pid_file "$GATEWAY_PID_FILE")" "codeg-gateway"; then
+      echo "[$(date -Iseconds)] [watchdog] codeg-gateway down; restarting..."
+      start_gateway_edge || true
+    fi
+  done
 }
 
 cmd_reload_plugins() {
@@ -325,6 +408,13 @@ cmd_status() {
     echo "GATEWAY  STOPPED | :${PORT}"
     ok=1
   fi
+  local wpid
+  wpid="$(read_pid_file "$WATCHDOG_PID_FILE")"
+  if is_pid_comm "$wpid" "codeg-watchdog"; then
+    echo "WATCHDOG RUNNING | PID=${wpid} | interval=15s"
+  else
+    echo "WATCHDOG STOPPED | optional (run 'codeg-web watchdog' to auto-heal crashes)"
+  fi
   return "$ok"
 }
 
@@ -357,6 +447,10 @@ case "${1:-status}" in
   start)          cmd_start ;;
   stop)           cmd_stop ;;
   restart)        cmd_stop && cmd_start ;;
+  watchdog)       cmd_watchdog_start ;;
+  watchdog-stop)  cmd_watchdog_stop ;;
+  watchdog-loop)  cmd_watchdog_loop ;;
+  rotate-logs)    rotate_and_prune_logs && echo "Logs rotated/pruned." ;;
   reload-plugins|reload-sidecar) cmd_reload_plugins ;;
   reload-gateway) cmd_reload_gateway ;;
   status)         cmd_status ;;
@@ -364,7 +458,7 @@ case "${1:-status}" in
   logs)           cmd_logs "${2:-40}" ;;
   url)            echo "http://${HOST}:${PORT}" ;;
   *)
-    echo "Usage: codeg-web {start|stop|restart|reload-plugins|reload-gateway|status|token|logs [N]|url}"
+    echo "Usage: codeg-web {start|stop|restart|watchdog|watchdog-stop|rotate-logs|reload-plugins|reload-gateway|status|token|logs [N]|url}"
     exit 2
     ;;
 esac

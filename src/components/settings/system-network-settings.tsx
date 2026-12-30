@@ -26,6 +26,7 @@ import { toast } from "sonner"
 import { useAppI18n } from "@/components/i18n-provider"
 import { CliAccessSettings } from "@/components/settings/cli-access-settings"
 import { DataSyncSettings } from "@/components/settings/data-sync-settings"
+import { StorageCleanupCard } from "@/components/settings/storage-cleanup-card"
 import { ReleaseNotes } from "@/components/settings/release-notes"
 import { SrnAccountCard } from "@/components/settings/srn-account-card"
 import { SettingsSection } from "@/components/shared/settings-section"
@@ -981,6 +982,8 @@ export function SystemNetworkSettings() {
         </section>
 
         <DataSyncSettings />
+
+        <StorageCleanupCard />
 
         <AlertDialog
           open={rollbackConfirmOpen}

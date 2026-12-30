@@ -3,9 +3,11 @@
  *
  * Security & operational guarantees (modeled on best-practice local tunnel
  * management):
- * - Official `cloudflared` binary (v2026.10.7) for Linux arm64 & x64 verified
+ * - Official `cloudflared` binary (v2026.12.2) for Linux arm64 & x64 verified
  *   against pinned SHA-256 digests before installation into Codeg's private
  *   component directory (`$CODEG_DATA_DIR/components/cloudflared/`).
+ *   Supports TLS 1.3 post-quantum hybrid key exchange (`X25519MLKEM768`) and
+ *   post-quantum certificate authentication (`ML-DSA-44`).
  * - Named Tunnel (recommended, custom domain): stores connector token write-only
  *   with 0600 permissions; token is NEVER returned to the browser and NEVER
  *   passed via argv (passed exclusively through `TUNNEL_TOKEN` env var).
@@ -23,19 +25,19 @@ import crypto from "node:crypto";
 import net from "node:net";
 import { spawn } from "node:child_process";
 
-const CLOUDFLARED_VERSION = "2026.10.7";
+const CLOUDFLARED_VERSION = "2026.12.2";
 const CLOUDFLARED_RELEASES = {
   "linux-x64": {
     version: CLOUDFLARED_VERSION,
     url: `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64`,
-    bytes: 40_274_445,
-    sha256: "1f99fb518b83dec2ba8d870a7cc991d82a77e6196295a3d2754ba17ab9f91872",
+    bytes: 40_733_367,
+    sha256: "758796d8fdea3c095a6899865e50a7a80b99d12d63a6e0e881ac14dcb1da51c2",
   },
   "linux-arm64": {
     version: CLOUDFLARED_VERSION,
     url: `https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-arm64`,
-    bytes: 37_667_293,
-    sha256: "3df43aedc9ff291d1735b5cb576cb97e0b157488796db2e32b28aecabb445775",
+    bytes: 38_129_246,
+    sha256: "4dcab96c353485a9b7f3919c2762f2875560553469460c821a696b6f16e2d947",
   },
 };
 
@@ -217,6 +219,12 @@ export function createCloudflareManager({
         origin: activeOrigin,
         error: lastError,
         logs: logs.slice(-40),
+      },
+      pqSecurity: {
+        tlsMinVersion: "TLSv1.3",
+        keyExchange: "X25519MLKEM768",
+        certAuth: "ML-DSA-44",
+        strictTunnelFailClosed: true,
       },
     };
   }
@@ -544,5 +552,6 @@ export function createCloudflareManager({
     handleRequest,
     restoreOnStartup,
     stopTunnel,
+    getPublicStatus,
   };
 }

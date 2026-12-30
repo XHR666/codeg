@@ -75,6 +75,8 @@ type PublicTokenView struct {
 type GatewayConfig struct {
 	LanEnabled       bool           `json:"lanEnabled"`
 	Port             int            `json:"port"`
+	TLSEnabled       bool           `json:"tlsEnabled"`
+	TLSPort          int            `json:"tlsPort,omitempty"`
 	SessionSecretHex string         `json:"sessionSecretHex"`
 	Tokens           []GatewayToken `json:"tokens"`
 }
@@ -106,10 +108,13 @@ type Gateway struct {
 	wsByTok  map[string]map[net.Conn]struct{}
 	wsTotal  atomic.Int64
 
-	srvMu      sync.Mutex
-	activeSrv  *http.Server
-	activeBind string
-	rebindCh   chan struct{}
+	srvMu               sync.Mutex
+	activeSrv           *http.Server
+	activeBind          string
+	activeSinglePortTLS bool
+	activeTLSSrv        *http.Server
+	activeTLSBind       string
+	rebindCh            chan struct{}
 }
 
 func envOr(key, fallback string) string {
@@ -250,6 +255,63 @@ func hasReverseProxyHeaders(r *http.Request) bool {
 		strings.TrimSpace(r.Header.Get("CF-Ray")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Forwarded-For")) != "" ||
 		strings.TrimSpace(r.Header.Get("X-Real-IP")) != ""
+}
+
+// isAllowedWSOrigin defends against Cross-Site WebSocket Hijacking (CSWSH).
+// Non-browser clients without an Origin header are allowed; browser upgrades
+// must match the request Host (or X-Forwarded-Host behind a proxy).
+func isAllowedWSOrigin(r *http.Request) bool {
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	expectedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
+	if expectedHost != "" {
+		if idx := strings.IndexByte(expectedHost, ','); idx >= 0 {
+			expectedHost = strings.TrimSpace(expectedHost[:idx])
+		}
+	} else {
+		expectedHost = strings.TrimSpace(r.Host)
+	}
+	if expectedHost == "" {
+		return false
+	}
+	if strings.EqualFold(u.Host, expectedHost) {
+		return true
+	}
+	// Strip default port if one side omits :80 / :443
+	stripDefaultPort := func(h string) string {
+		host, port, err := net.SplitHostPort(h)
+		if err != nil {
+			return strings.ToLower(h)
+		}
+		if port == "80" || port == "443" {
+			return strings.ToLower(host)
+		}
+		return strings.ToLower(h)
+	}
+	if stripDefaultPort(u.Host) == stripDefaultPort(expectedHost) {
+		return true
+	}
+	// Permit localhost <-> 127.0.0.1 loopback equivalents on direct loopback requests
+	if isLoopbackRequest(r) {
+		oh := strings.ToLower(u.Hostname())
+		if oh == "localhost" || isLoopbackIP(oh) {
+			eh := expectedHost
+			if h, _, err := net.SplitHostPort(expectedHost); err == nil {
+				eh = h
+			}
+			eh = strings.ToLower(eh)
+			if eh == "localhost" || isLoopbackIP(eh) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func clientIP(r *http.Request) string {
@@ -793,8 +855,14 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Token login form submission (allowed from LAN with rate limiting!)
+	// Token login form submission (allowed from direct LAN with rate limiting;
+	// strict fail-closed bare 403 over reverse proxies / Cloudflare so no JSON
+	// schema or gateway endpoint fingerprint is exposed).
 	if path == "/api/gateway/login" && r.Method == http.MethodPost {
+		if hasReverseProxyHeaders(r) {
+			writeBareUnauthorized(w, http.StatusForbidden)
+			return
+		}
 		ip := clientIP(r)
 		if g.checkRateLimited(ip) {
 			w.Header().Set("Retry-After", "300")
@@ -854,6 +922,7 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 		g.mu.RLock()
 		lanOn := g.cfg.LanEnabled
 		port := g.cfg.Port
+		tlsCfgEnabled := g.cfg.TLSEnabled
 		views := make([]PublicTokenView, 0, len(g.cfg.Tokens))
 		for _, t := range g.cfg.Tokens {
 			exp := isTokenExpired(t, now)
@@ -874,10 +943,19 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 
 		g.srvMu.Lock()
 		bind := g.activeBind
+		tlsBind := g.activeTLSBind
+		singlePortTLS := g.activeSinglePortTLS
+		dedicatedTLS := g.activeTLSSrv != nil
 		g.srvMu.Unlock()
 
-		tlsActive := os.Getenv("CODEG_ENABLE_TLS") == "1" ||
-			(strings.TrimSpace(os.Getenv("CODEG_TLS_CERT")) != "" && strings.TrimSpace(os.Getenv("CODEG_TLS_KEY")) != "")
+		envSinglePortTLS := os.Getenv("CODEG_ENABLE_TLS") == "1" ||
+			(strings.TrimSpace(os.Getenv("CODEG_TLS_CERT")) != "" && strings.TrimSpace(os.Getenv("CODEG_TLS_KEY")) != "" && os.Getenv("CODEG_TLS_DEDICATED") != "1")
+		tlsActive := singlePortTLS || dedicatedTLS
+		effectiveTLSPort := g.desiredTLSPort()
+		if singlePortTLS {
+			effectiveTLSPort = port
+			tlsBind = bind
+		}
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":                     true,
@@ -890,10 +968,14 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 			"rateLimitBlocked":       g.rlBlocked.Load(),
 			"pluginsUp":              probeTCP(g.pluginsAddr),
 			"coreUp":                 probeTCP(g.coreAddr),
+			"tlsEnabled":             tlsCfgEnabled || envSinglePortTLS,
 			"tlsActive":              tlsActive,
+			"tlsPort":                effectiveTLSPort,
+			"tlsBindAddr":            tlsBind,
 			"tlsMinVersion":          "TLSv1.3",
 			"tlsPqMode":              "X25519MLKEM768+X25519",
 			"strictTunnelFailClosed": true,
+			"wsOriginGuard":          true,
 		})
 		return
 	}
@@ -901,6 +983,8 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 	if path == "/api/gateway/config" && r.Method == http.MethodPost {
 		var body struct {
 			LanEnabled *bool `json:"lanEnabled"`
+			TLSEnabled *bool `json:"tlsEnabled"`
+			TLSPort    *int  `json:"tlsPort"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid json"})
@@ -911,6 +995,24 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 		if body.LanEnabled != nil && g.cfg.LanEnabled != *body.LanEnabled {
 			g.cfg.LanEnabled = *body.LanEnabled
 			changed = true
+		}
+		if body.TLSEnabled != nil && g.cfg.TLSEnabled != *body.TLSEnabled {
+			g.cfg.TLSEnabled = *body.TLSEnabled
+			changed = true
+		}
+		if body.TLSPort != nil {
+			p := *body.TLSPort
+			if p < 1024 || p > 65535 || p == g.cfg.Port {
+				g.mu.Unlock()
+				writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "invalid tlsPort (must be 1024..65535 and distinct from HTTP port)"})
+				return
+			}
+			if g.cfg.TLSPort != p {
+				g.cfg.TLSPort = p
+				changed = true
+			}
+		}
+		if changed {
 			if err := g.saveConfigLocked(); err != nil {
 				g.mu.Unlock()
 				writeJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": err.Error()})
@@ -918,12 +1020,15 @@ func (g *Gateway) handleGatewayAPI(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		lanOn := g.cfg.LanEnabled
+		tlsOn := g.cfg.TLSEnabled
 		port := g.cfg.Port
 		g.mu.Unlock()
 
 		writeJSON(w, http.StatusOK, map[string]any{
 			"ok":         true,
 			"lanEnabled": lanOn,
+			"tlsEnabled": tlsOn,
+			"tlsPort":    g.desiredTLSPort(),
 			"port":       port,
 			"lanIps":     listLanIPs(),
 			"rebound":    changed,
@@ -1184,6 +1289,7 @@ func isPluginRoute(method, path string) bool {
 	if strings.HasPrefix(path, "/api/mpkg-wallpaper/") ||
 		path == "/api/mpkg-wallpaper" ||
 		strings.HasPrefix(path, "/webloader") ||
+		strings.HasPrefix(path, "/shaders/") ||
 		strings.HasPrefix(path, "/weassist") ||
 		strings.HasPrefix(path, "/sidecar/") ||
 		strings.HasPrefix(path, "/api/custom/") {
@@ -1209,9 +1315,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 1b. Cloudflare Tunnel & Installer control endpoints are strictly loopback/master-token only
+	// 1b. Cloudflare Tunnel, Installer & Storage admin control endpoints are strictly loopback/master-token only
 	if strings.HasPrefix(path, "/api/custom/cloudflare/") || path == "/api/custom/cloudflare" ||
-		strings.HasPrefix(path, "/api/custom/installer/") || path == "/api/custom/installer" {
+		strings.HasPrefix(path, "/api/custom/installer/") || path == "/api/custom/installer" ||
+		strings.HasPrefix(path, "/api/custom/storage/") || path == "/api/custom/storage" {
 		if !g.isAdminRequest(r) {
 			if viaProxy {
 				writeBareUnauthorized(w, http.StatusForbidden)
@@ -1295,10 +1402,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tokenID = "loopback"
 	}
 
-	// 4. WebSocket Upgrade -> direct raw TCP pipe to codeg-server (zero-drop when plugins reload!)
+	// 4. WebSocket Upgrade -> Origin CSRF guard + direct raw TCP pipe to codeg-server (zero-drop when plugins reload!)
 	loopbackWallpaperGet := loopback && r.Method == http.MethodGet && strings.HasPrefix(path, "/api/wallpaper/") && extractBearer(r) == "" && r.URL.Query().Get("token") == ""
 	needMasterInject := isSubToken || (authed && extractBearer(r) == "") || loopbackWallpaperGet
 	if isWebSocketUpgrade(r) {
+		if !isAllowedWSOrigin(r) {
+			if viaProxy {
+				writeBareUnauthorized(w, http.StatusForbidden)
+			} else {
+				writeJSON(w, http.StatusForbidden, map[string]any{"ok": false, "error": "WebSocket Origin mismatch"})
+			}
+			return
+		}
 		g.proxyWebSocket(w, r, tokenID, needMasterInject)
 		return
 	}
@@ -1336,6 +1451,61 @@ func (g *Gateway) desiredBindAddr() string {
 	return fmt.Sprintf("127.0.0.1:%d", port)
 }
 
+func (g *Gateway) desiredTLSPort() int {
+	if raw := strings.TrimSpace(os.Getenv("CODEG_TLS_PORT")); raw != "" {
+		if p, err := strconv.Atoi(raw); err == nil && p >= 1024 && p <= 65535 {
+			return p
+		}
+	}
+	g.mu.RLock()
+	tp := g.cfg.TLSPort
+	port := g.cfg.Port
+	g.mu.RUnlock()
+	if tp >= 1024 && tp <= 65535 && tp != port {
+		return tp
+	}
+	candidate := port + 355 // e.g. 3088 -> 3443
+	if candidate > 65535 {
+		candidate = 3443
+	}
+	return candidate
+}
+
+func (g *Gateway) desiredTLSBindAddr() string {
+	g.mu.RLock()
+	lan := g.cfg.LanEnabled
+	tlsOn := g.cfg.TLSEnabled
+	g.mu.RUnlock()
+	if !tlsOn {
+		return ""
+	}
+	tp := g.desiredTLSPort()
+	if lan {
+		return fmt.Sprintf("0.0.0.0:%d", tp)
+	}
+	return fmt.Sprintf("127.0.0.1:%d", tp)
+}
+
+func (g *Gateway) loadTLSServerConfig() (*tls.Config, error) {
+	certFile := strings.TrimSpace(os.Getenv("CODEG_TLS_CERT"))
+	keyFile := strings.TrimSpace(os.Getenv("CODEG_TLS_KEY"))
+	var (
+		cert tls.Certificate
+		err  error
+	)
+	if certFile != "" && keyFile != "" {
+		cert, err = tls.LoadX509KeyPair(certFile, keyFile)
+	} else {
+		cert, err = loadOrCreateSelfSignedCert(g.dataDir)
+	}
+	if err != nil {
+		return nil, err
+	}
+	cfg := pqTLSConfig()
+	cfg.Certificates = []tls.Certificate{cert}
+	return cfg, nil
+}
+
 func (g *Gateway) startListener() (*http.Server, error) {
 	bind := g.desiredBindAddr()
 	ln, err := net.Listen("tcp", bind)
@@ -1346,21 +1516,14 @@ func (g *Gateway) startListener() (*http.Server, error) {
 	scheme := "http"
 	certFile := strings.TrimSpace(os.Getenv("CODEG_TLS_CERT"))
 	keyFile := strings.TrimSpace(os.Getenv("CODEG_TLS_KEY"))
-	enableTLS := os.Getenv("CODEG_ENABLE_TLS") == "1" || (certFile != "" && keyFile != "")
+	singlePortTLS := os.Getenv("CODEG_ENABLE_TLS") == "1" || (certFile != "" && keyFile != "" && os.Getenv("CODEG_TLS_DEDICATED") != "1")
 	var tlsCfg *tls.Config
-	if enableTLS {
-		var cert tls.Certificate
-		if certFile != "" && keyFile != "" {
-			cert, err = tls.LoadX509KeyPair(certFile, keyFile)
-		} else {
-			cert, err = loadOrCreateSelfSignedCert(g.dataDir)
-		}
+	if singlePortTLS {
+		tlsCfg, err = g.loadTLSServerConfig()
 		if err != nil {
 			_ = ln.Close()
 			return nil, fmt.Errorf("failed to initialize PQ TLS 1.3 cert: %w", err)
 		}
-		tlsCfg = pqTLSConfig()
-		tlsCfg.Certificates = []tls.Certificate{cert}
 		ln = tls.NewListener(ln, tlsCfg)
 		scheme = "https"
 	}
@@ -1370,12 +1533,44 @@ func (g *Gateway) startListener() (*http.Server, error) {
 		ReadHeaderTimeout: 15 * time.Second,
 		TLSConfig:         tlsCfg,
 	}
+
+	// Optional dedicated LAN PQ TLS 1.3 listener (keeps :3088 loopback/cloudflared safe!)
+	var tlsSrv *http.Server
+	var tlsBind string
+	if !singlePortTLS {
+		if wantTLSBind := g.desiredTLSBindAddr(); wantTLSBind != "" {
+			dedCfg, err := g.loadTLSServerConfig()
+			if err != nil {
+				log.Printf("[codeg-gateway] WARN: dedicated PQ TLS cert init failed: %v", err)
+			} else if tln, err := net.Listen("tcp", wantTLSBind); err != nil {
+				log.Printf("[codeg-gateway] WARN: dedicated PQ TLS listen on %s failed: %v", wantTLSBind, err)
+			} else {
+				tln = tls.NewListener(tln, dedCfg)
+				tlsSrv = &http.Server{
+					Handler:           g,
+					ReadHeaderTimeout: 15 * time.Second,
+					TLSConfig:         dedCfg,
+				}
+				tlsBind = wantTLSBind
+				log.Printf("[codeg-gateway] Listening on https://%s (dedicated PQ TLSv1.3 X25519MLKEM768+X25519)", tlsBind)
+				go func(s *http.Server, l net.Listener, b string) {
+					if err := s.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+						log.Printf("[codeg-gateway] TLS serve error on %s: %v", b, err)
+					}
+				}(tlsSrv, tln, tlsBind)
+			}
+		}
+	}
+
 	g.srvMu.Lock()
 	g.activeSrv = srv
 	g.activeBind = bind
+	g.activeSinglePortTLS = singlePortTLS
+	g.activeTLSSrv = tlsSrv
+	g.activeTLSBind = tlsBind
 	g.srvMu.Unlock()
 
-	if enableTLS {
+	if singlePortTLS {
 		log.Printf("[codeg-gateway] Listening on %s://%s (TLSv1.3 X25519MLKEM768+X25519, core=%s, plugins=%s)", scheme, bind, g.coreAddr, g.pluginsAddr)
 	} else {
 		log.Printf("[codeg-gateway] Listening on %s://%s (core=%s, plugins=%s)", scheme, bind, g.coreAddr, g.pluginsAddr)
@@ -1386,6 +1581,28 @@ func (g *Gateway) startListener() (*http.Server, error) {
 		}
 	}()
 	return srv, nil
+}
+
+func (g *Gateway) shutdownActiveServers() {
+	g.srvMu.Lock()
+	old := g.activeSrv
+	oldTLS := g.activeTLSSrv
+	g.activeSrv = nil
+	g.activeSinglePortTLS = false
+	g.activeTLSSrv = nil
+	g.activeTLSBind = ""
+	g.srvMu.Unlock()
+
+	if oldTLS != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = oldTLS.Shutdown(ctx)
+		cancel()
+	}
+	if old != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = old.Shutdown(ctx)
+		cancel()
+	}
 }
 
 func main() {
@@ -1404,37 +1621,28 @@ func main() {
 		select {
 		case <-gw.rebindCh:
 			gw.srvMu.Lock()
-			old := gw.activeSrv
 			oldBind := gw.activeBind
+			oldTLSBind := gw.activeTLSBind
 			gw.srvMu.Unlock()
 			newBind := gw.desiredBindAddr()
-			if oldBind == newBind {
+			newTLSBind := gw.desiredTLSBindAddr()
+			if oldBind == newBind && oldTLSBind == newTLSBind {
 				continue
 			}
-			log.Printf("[codeg-gateway] Rebinding listener %s -> %s", oldBind, newBind)
-			if old != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = old.Shutdown(ctx)
-				cancel()
-			}
+			log.Printf("[codeg-gateway] Rebinding listener %s (tls=%q) -> %s (tls=%q)", oldBind, oldTLSBind, newBind, newTLSBind)
+			gw.shutdownActiveServers()
 			if _, err := gw.startListener(); err != nil {
 				log.Printf("[codeg-gateway] rebind failed (%v), reverting to %s", err, oldBind)
 				gw.mu.Lock()
 				gw.cfg.LanEnabled = strings.HasPrefix(oldBind, "0.0.0.0")
+				gw.cfg.TLSEnabled = oldTLSBind != ""
 				_ = gw.saveConfigLocked()
 				gw.mu.Unlock()
 				_, _ = gw.startListener()
 			}
 		case sig := <-sigCh:
 			log.Printf("[codeg-gateway] Received %s, shutting down...", sig)
-			gw.srvMu.Lock()
-			old := gw.activeSrv
-			gw.srvMu.Unlock()
-			if old != nil {
-				ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-				_ = old.Shutdown(ctx)
-				cancel()
-			}
+			gw.shutdownActiveServers()
 			return
 		}
 	}
